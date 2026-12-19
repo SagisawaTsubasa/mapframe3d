@@ -1,0 +1,24 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="mapframe3d"
+version="${modVersion}"
+displayName="MapFrame3D"
+logoFile="mapframe3d.png"
+description="Miniature terrain on floor maps."
+
+[[dependencies.mapframe3d]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.262,21.2)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.mapframe3d]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+ordering="NONE"
+side="BOTH"

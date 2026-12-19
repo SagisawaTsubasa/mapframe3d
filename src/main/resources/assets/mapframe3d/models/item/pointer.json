@@ -1,0 +1,7 @@
+{
+  "parent": "minecraft:item/handheld",
+  "textures": { "layer0": "mapframe3d:item/pointer" },
+  "overrides": [
+    { "predicate": { "mapframe3d:aiming": 1 }, "model": "mapframe3d:item/pointer_aim" }
+  ]
+}

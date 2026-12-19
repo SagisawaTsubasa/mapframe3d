@@ -1,0 +1,124 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.147'
+}
+
+group = 'dev.mapframe3d'
+version = '0.3.2.8'
+// Advance this marker to the release that first requires new snapshots.
+// Compatible releases keep the marker and can read one another's files.
+def snapshotEpoch = '0.3.2.7'
+processResources {
+    def metadata = [modVersion: project.version.toString(), snapshotEpoch: snapshotEpoch]
+    inputs.properties(metadata)
+    filesMatching(['META-INF/neoforge.mods.toml', 'mapframe3d-cache.properties']) {
+        expand(metadata)
+    }
+}
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+// Smoke entry points are development-only and never enter the distributed jar.
+def smokeRun = providers.gradleProperty('smoke').isPresent()
+def smokeMode = providers.gradleProperty('smoke').getOrElse('')
+def pair = smokeMode == 'pair'
+def solo = smokeMode == 'solo'
+def renderProbe = smokeMode in ['vanilla', 'off', 'on']
+def perf = smokeMode == 'perf'
+def lod = smokeMode == 'lod'
+def boardProbe = smokeMode in ['boards', 'eight']
+def perfEnv = providers.gradleProperty('env').getOrElse('on')
+def boards = providers.gradleProperty('boards').getOrElse('1')
+def runSuffix = renderProbe ? '-render-' + smokeMode : pair ? '-pair' : solo ? '-solo' : smokeRun ? '-smoke' : ''
+def viewer = providers.gradleProperty('viewer').getOrElse('One')
+def clientDir = boardProbe ? file('run/v3-client-' + smokeMode)
+    : lod ? file('run/v3-lod-b' + boards)
+    : perf ? file('run/v3-perf-' + perfEnv + '-b' + boards)
+    : file('run/v3-client' + runSuffix + (pair ? (viewer == 'Two' ? '-two' : '-one') : ''))
+def serverDir = file('run/v3-server' + runSuffix)
+// Keep the probe directory name guard, but allow a separate disposable world.
+if ((boardProbe || lod) && providers.gradleProperty('isolated').isPresent()) {
+    def copy = providers.gradleProperty('probeCopy').getOrElse('')
+    if (!(copy ==~ /[a-zA-Z0-9_-]*/)) throw new GradleException('Invalid probe copy name')
+    clientDir = file('run/' + (copy ? copy + '/' : '') + 'isolated/' + clientDir.name)
+}
+sourceSets {
+    smoke {
+        compileClasspath += main.output + main.compileClasspath
+        runtimeClasspath += main.output + main.runtimeClasspath
+    }
+}
+
+neoForge {
+    version = '21.1.262'
+    runs {
+        client {
+            client()
+            gameDirectory = clientDir
+            systemProperty 'java.io.tmpdir', clientDir.absolutePath
+            if (pair || solo || renderProbe || perf || lod || boardProbe) {
+                // Windows JDK 21 selectors otherwise try %TEMP% before java.io.tmpdir.
+                systemProperty 'jdk.net.unixdomain.tmpdir', clientDir.absolutePath
+                systemProperty 'io.netty.eventLoopThreads', '2'
+                if (boardProbe) {
+                    systemProperty 'mapframe3d.boardProbe', 'true'
+                    if (smokeMode == 'boards' && providers.gradleProperty('isolated').isPresent()
+                            && providers.gradleProperty('controls').isPresent()) {
+                        systemProperty 'mapframe3d.controls', 'true'
+                        if (providers.gradleProperty('water').isPresent())
+                            systemProperty 'mapframe3d.waterProbe', 'true'
+                    }
+                } else if (perf) {
+                    systemProperty 'mapframe3d.perf', boards
+                    systemProperty 'mapframe3d.perfEnv', perfEnv
+                    systemProperty 'mapframe3d.perfSink', providers.gradleProperty('perfSink').getOrElse('')
+                    // Step 0 diagnostics: attribute the periodic frame stalls (GC log lands in stdout).
+                    jvmArgument '-Xlog:gc*'
+                } else if (lod) {
+                    systemProperty 'mapframe3d.lod', boards
+                    systemProperty 'mapframe3d.lodRounds', providers.gradleProperty('rounds').getOrElse('20')
+                } else {
+                    systemProperty(renderProbe ? 'mapframe3d.renderProbe' : 'mapframe3d.probe', smokeMode)
+                }
+                programArgument '--username'
+                programArgument 'MapViewer' + (viewer == 'Two' ? 'Two' : 'One')
+                programArgument pair ? '--quickPlayMultiplayer' : '--quickPlaySingleplayer'
+                programArgument pair ? '127.0.0.1:25483' : 'MapProbe'
+            }
+        }
+        server {
+            server()
+            systemProperty 'java.io.tmpdir', serverDir.absolutePath
+            gameDirectory = serverDir
+            programArgument '--nogui'
+            if (pair) {
+                systemProperty 'jdk.net.unixdomain.tmpdir', serverDir.absolutePath
+                systemProperty 'mapframe3d.probe', 'pair'
+            }
+        }
+    }
+    mods {
+        mapframe3d {
+            sourceSet sourceSets.main
+            if (smokeRun) sourceSet sourceSets.smoke
+        }
+    }
+}
+
+repositories { mavenCentral() }
+
+sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
+sourceSets.test.runtimeClasspath += sourceSets.main.runtimeClasspath
+
+dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+check.dependsOn smokeClasses
+test {
+    useJUnitPlatform()
+    systemProperty 'java.io.tmpdir', temporaryDir.absolutePath
+    outputs.upToDateWhen { false }
+    testLogging { showStandardStreams = true; events 'passed', 'skipped', 'failed' }
+}

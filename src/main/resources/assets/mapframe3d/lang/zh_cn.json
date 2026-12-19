@@ -1,0 +1,10 @@
+{
+  "block.mapframe3d.tile": "微缩沙盘",
+  "item.mapframe3d.pointer": "沙盘激光笔",
+  "key.mapframe3d.assist": "切换沙盘激光笔放大与框选",
+  "mapframe3d.assist.on": "激光笔放大与框选已开启",
+  "mapframe3d.assist.off": "激光笔放大与框选已关闭",
+  "mapframe3d.pointer.hit": "沙盘原坐标  %s  X %s  Y %s  Z %s",
+  "mapframe3d.pointer.miss": "请对准沙盘上已显示的地形",
+  "mapframe3d.denied": "此处无法铺设这张地图"
+}

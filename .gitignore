@@ -1,0 +1,8 @@
+/.gradle/
+/build/
+/run/
+/logs/
+/.batch-ops/
+/.idea/
+*.iml
+/debugPicture/

@@ -1,0 +1,10 @@
+{
+  "block.mapframe3d.tile": "Terrain map",
+  "item.mapframe3d.pointer": "Terrain Pointer",
+  "key.mapframe3d.assist": "Toggle terrain pointer zoom and outline",
+  "mapframe3d.assist.on": "Pointer zoom and outline enabled",
+  "mapframe3d.assist.off": "Pointer zoom and outline disabled",
+  "mapframe3d.pointer.hit": "Source block  %s  X %s  Y %s  Z %s",
+  "mapframe3d.pointer.miss": "Aim at visible terrain on a map",
+  "mapframe3d.denied": "Cannot place this map here"
+}

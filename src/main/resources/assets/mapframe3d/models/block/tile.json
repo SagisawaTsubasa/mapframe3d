@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/thin_block",
+  "textures": {"particle":"minecraft:block/birch_planks","paper":"minecraft:block/birch_planks"},
+  "elements": [{
+    "from":[0,0,0], "to":[16,1,16],
+    "faces":{
+      "down":{"texture":"#paper"}, "up":{"texture":"#paper"},
+      "north":{"texture":"#paper"}, "south":{"texture":"#paper"},
+      "east":{"texture":"#paper"}, "west":{"texture":"#paper"}
+    }
+  }]
+}
