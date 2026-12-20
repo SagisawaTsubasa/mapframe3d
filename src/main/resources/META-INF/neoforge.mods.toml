@@ -12,7 +12,7 @@ description="Miniature navigation sand tables built from floor maps."
 [[dependencies.mapframe3d]]
 modId="neoforge"
 type="required"
-versionRange="[21.1.262,21.2)"
+versionRange="[21.1.248,21.2)"
 ordering="NONE"
 side="BOTH"
 

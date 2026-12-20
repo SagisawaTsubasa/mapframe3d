@@ -11,6 +11,7 @@ This file is written in Chinese. Each version starts with a one-line English sum
 ### 变更
 
 - 模组改名为 PinPan（原 MapFrame3D）。内部标识仍为 `mapframe3d`，已有的配置、缓存和已放置的沙盘不受影响。
+- 最低 NeoForge 版本要求从 21.1.262 下调到 21.1.248。
 
 ## [0.3.2.11] — 2026-12-20
 

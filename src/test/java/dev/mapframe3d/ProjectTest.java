@@ -49,7 +49,7 @@ class ProjectTest {
 
     @Test void targetsBothSides() throws IOException {
         String meta = resource("META-INF/neoforge.mods.toml");
-        assertTrue(meta.contains("21.1.262"));
+        assertTrue(meta.contains("21.1.248"));
         assertTrue(meta.contains("side=\"BOTH\""));
     }
 

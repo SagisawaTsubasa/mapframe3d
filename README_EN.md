@@ -22,7 +22,7 @@ PinPan turns filled maps placed on the ground into one-block-wide miniature 3D t
 
 ## Installation
 
-1. Install NeoForge 21.1.262 or any later 21.1.x build.
+1. Install NeoForge 21.1.248 or any later 21.1.x build.
 2. Drop `mapframe3d-<version>.jar` into your `mods` folder.
 3. On a dedicated server, install the same JAR on the server as well.
 
