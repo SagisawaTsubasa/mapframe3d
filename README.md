@@ -1,4 +1,4 @@
-# PinPan 微缩导航沙盘
+# PinPan 山河拼盘
 
 **English:** [README_EN.md](README_EN.md) — PinPan turns filled maps placed on the ground into one-block-wide miniature 3D terrain dioramas for Minecraft 1.21.1 (NeoForge). Adjacent maps join into a single sand table with three levels of detail.
 
