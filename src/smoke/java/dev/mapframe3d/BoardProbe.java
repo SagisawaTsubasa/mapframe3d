@@ -32,6 +32,7 @@ final class BoardProbe {
     private volatile boolean saved;
     private boolean sawPreview;
     private dev.mapframe3d.client.ControlsProbe controls;
+    private java.util.concurrent.CompletableFuture<Void> clearing;
 
     BoardProbe() {
         var directory = new File("").getAbsoluteFile().getName();
@@ -94,6 +95,34 @@ final class BoardProbe {
         move(server, NEAR, 0);
     }
 
+    private static void verifyDrop(MinecraftServer server) {
+        var level = server.overworld();
+        var data = Boards.get(level);
+        server.getPlayerList().getPlayers().getFirst().setItemInHand(
+            net.minecraft.world.InteractionHand.OFF_HAND, ItemStack.EMPTY);
+        var board = data.byPos.get(FAR);
+        var copy = ((TileEntity)level.getBlockEntity(FAR)).map.copy();
+        var id = net.minecraft.core.component.DataComponents.MAP_ID;
+        var oldId = copy.get(id);
+        if (!oldId.equals(TileBlock.droppedMap(level, copy, board.at(FAR)).get(id)))
+            throw new AssertionError("An unmoved map changed IDs");
+        if (!data.pan(board, net.minecraft.core.Direction.WEST, area -> true))
+            throw new AssertionError("Could not move drop test board");
+        var box = new net.minecraft.world.phys.AABB(FAR).inflate(1);
+        var items = net.minecraft.world.entity.item.ItemEntity.class;
+        var before = level.getEntitiesOfClass(items, box);
+        level.destroyBlock(FAR, false);
+        var drop = level.getEntitiesOfClass(items, box).stream().filter(item -> !before.contains(item))
+            .map(item -> item.getItem()).filter(stack -> stack.is(Items.FILLED_MAP)).findFirst().orElseThrow();
+        var saved = MapItem.getSavedData(drop, level);
+        if (saved == null || saved.centerX != 3968 || saved.centerZ != 4096 || saved.scale != 0
+                || saved.dimension != level.dimension() || oldId.equals(drop.get(id))
+                || MapItem.getSavedData(copy,level).centerX != 4096)
+            throw new AssertionError("Moved drop changed original or retained old source");
+        LOG.info("MF3D_DROP center=3968,4096 original=4096,4096 old={} new={}", oldId, drop.get(id));
+        PerfProbe.clearTiles(level);
+    }
+
     private static void move(MinecraftServer server, BlockPos core, int yaw) {
         var player = server.getPlayerList().getPlayers().getFirst();
         player.connection.teleport(core.getX()+0.5, core.getY(), core.getZ()-2.5, yaw, 27);
@@ -106,10 +135,17 @@ final class BoardProbe {
         if (++elapsed > 4000) throw new AssertionError("Board probe timeout in phase " + phase);
         mc.options.hideGui = true;
         if (controls != null) {
-            if (controls.tick(mc, NEAR, FAR)) {
+            if (clearing != null) {
+                if (!clearing.isDone()) return;
+                clearing.join();
+                if (!dev.mapframe3d.client.ControlsProbe.empty("removed")) return;
                 mc.level.disconnect();
                 mc.disconnect();
+                if (!dev.mapframe3d.client.ControlsProbe.empty("logout"))
+                    throw new AssertionError("Memory retained after disconnect");
                 mc.stop();
+            } else if (controls.tick(mc, NEAR, FAR)) {
+                clearing = java.util.concurrent.CompletableFuture.runAsync(() -> verifyDrop(server), server);
             }
             return;
         }
@@ -118,6 +154,8 @@ final class BoardProbe {
             ? dir.listFiles((d,name) -> name.startsWith("export-") && name.endsWith(".json")) : null;
         if (elapsed == 1) {
             if (files != null) for (var file : files) known.add(file.getName());
+            if (Boolean.getBoolean("mapframe3d.controls") && !dev.mapframe3d.client.ControlsProbe.empty("initial"))
+                throw new AssertionError("Expected an empty copied world");
             server.execute(() -> setup(server));
             nextCheck = 120;
             return;

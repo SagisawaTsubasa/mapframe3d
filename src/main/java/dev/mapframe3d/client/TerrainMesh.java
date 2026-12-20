@@ -3,7 +3,7 @@ package dev.mapframe3d.client;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.*;
 import com.mojang.logging.LogUtils;
-import dev.mapframe3d.TileEntity;
+import dev.mapframe3d.Area;
 import java.util.*;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.*;
@@ -77,7 +77,21 @@ final class TerrainMesh {
             this.quads = quads;
         }
 
+        void measure(MemoryUsage usage) {
+            usage.gpuGeometry += buffer.bytes();
+            usage.ranges(ranges);
+            if (order != null) order.measure(usage);
+            if (water != null) water.measure(usage);
+        }
+
         LayerBuffer buffer() { return buffer; }
+
+        int drawLens(Matrix4f clip) {
+            buffer.bind();
+            if (ranges != null) return ranges.drawLens(buffer, clip);
+            buffer.draw();
+            return quads;
+        }
 
         void close() {
             if (water != null) water.invalidate();
@@ -100,7 +114,7 @@ final class TerrainMesh {
         int transparentQuads() { return order == null ? 0 : order.quads(); }
         int transparentSortKeys() { return order == null ? 0 : order.keys(); }
 
-        void draw(Matrix4f model, Matrix4f projection, Vector3f eye, ByteBufferBuilder indices,
+        int draw(Matrix4f model, Matrix4f projection, Vector3f eye, ByteBufferBuilder indices,
                   TerrainMaterials materials, UploadBudget uploads) {
             buffer.bind();
             if (order != null && order.moved(eye)) {
@@ -148,21 +162,22 @@ final class TerrainMesh {
             }
             var metrics = RenderMetrics.sink;
             if (metrics != null) metrics.submitted(this, submitted);
+            return submitted;
         }
     }
 
-    void blockEntities(TileEntity tile, PoseStack pose) {
+    void blockEntities(Area area, int floor, PoseStack pose) {
         Minecraft mc = Minecraft.getInstance();
         var source = mc.renderBuffers().bufferSource();
         int rendered = 0;
         for (var it = entities.iterator(); it.hasNext();) {
             BlockEntity entity = it.next();
             var renderer = mc.getBlockEntityRenderDispatcher().getRenderer(entity);
-            if (renderer == null || entity.getBlockPos().getY() < tile.floor()) continue;
+            if (renderer == null || entity.getBlockPos().getY() < floor) continue;
             BlockPos pos = entity.getBlockPos();
             pose.pushPose();
             try {
-                pose.translate(pos.getX() - tile.area().minX(), pos.getY() - tile.floor(), pos.getZ() - tile.area().minZ());
+                pose.translate(pos.getX() - area.minX(), pos.getY() - floor, pos.getZ() - area.minZ());
                 renderer.render(entity, 0, pose, source, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
                 rendered++;
             } catch (RuntimeException e) {
@@ -187,7 +202,7 @@ final class TerrainMesh {
         private final RandomSource random = RandomSource.create(0);
         private final BlockRenderDispatcher renderer = Minecraft.getInstance().getBlockRenderer();
         private final Map<RenderType, BufferBuilder> buffers = new IdentityHashMap<>();
-        private final Map<RenderType, ByteBufferBuilder> memory = new IdentityHashMap<>();
+        private final Map<RenderType, MemoryUsage.Buffer> memory = new IdentityHashMap<>();
 
         Builder(TerrainView view, long[] cells) {
             this.view = view;
@@ -211,7 +226,7 @@ final class TerrainMesh {
 
         private BufferBuilder vertices(RenderType layer) {
             return buffers.computeIfAbsent(layer, l -> {
-                ByteBufferBuilder bytes = new ByteBufferBuilder(32768);
+                var bytes = new MemoryUsage.Buffer();
                 memory.put(l, bytes);
                 return new BufferBuilder(bytes, l.mode(), l.format());
             });
@@ -257,6 +272,12 @@ final class TerrainMesh {
                     renderer.renderBatched(state, pos, view, pose, buffer(layer).owner(owner), true, random, data, layer);
                 } finally { pose.popPose(); }
             }
+        }
+
+        void measure(MemoryUsage usage) {
+            usage.longs(cells);
+            for (var bytes : memory.values()) usage.mesh += bytes.capacity();
+            for (var owner : owners.values()) usage.mesh += owner.payloadBytes();
         }
 
         TerrainMesh finish(List<BlockEntity> entities) {

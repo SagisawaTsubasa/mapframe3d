@@ -61,6 +61,10 @@ final class FaceRanges {
     private final Bounds[] bounds;
     private int spans, clippedMain;
 
+    long payloadBytes() {
+        return 4L * (first.length + count.length) + 26L * bands.length + 24L * bounds.length;
+    }
+
     private FaceRanges(Band[] bands, int total, CutoutCoverage coverage, Bounds[] bounds) {
         this.coverage = coverage;
         this.bands = bands;
@@ -238,6 +242,17 @@ final class FaceRanges {
             && !glIsEnabled(org.lwjgl.opengl.GL13.GL_SAMPLE_ALPHA_TO_COVERAGE)
             && (glGetInteger(GL_DEPTH_FUNC) == GL_LEQUAL || glGetInteger(GL_DEPTH_FUNC) == GL_LESS);
         int visible = select(clip, depth, cull, shadow);
+        return submit(buffer, visible, true);
+    }
+
+    // The inset has its own frustum and no shadow or coverage pass. Do not
+    // attribute its clipping to the main camera in /mf3d_export.
+    int drawLens(LayerBuffer buffer, Matrix4f clip) {
+        return submit(buffer, select(clip, false, true, false), false);
+    }
+
+    private int submit(LayerBuffer buffer, int visible, boolean report) {
+        boolean shadow = !report || RenderMetrics.probeShadow();
         // Bound native stack usage even with highly fragmented modded geometry.
         if (spans > MAX_SPANS) {
             if (!shadow) clippedMain = 0;

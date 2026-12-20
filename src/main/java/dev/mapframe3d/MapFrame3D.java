@@ -28,6 +28,12 @@ public final class MapFrame3D {
     public static final ModConfigSpec.DoubleValue POINTER_MULTIPLIER = CLIENT
         .comment("Multiply the distance-based magnification of the pointer window.")
         .defineInRange("pointerMultiplier", 1.0, 0.5, 4.0);
+    public static final ModConfigSpec.BooleanValue POINTER_OPTICAL = CLIENT
+        .comment("Redraw the targeted board in the magnifier. Disable to magnify screen pixels only.")
+        .define("pointerOptical", true);
+    public static final ModConfigSpec.IntValue POINTER_CORNER = CLIENT
+        .comment("Pointer window corner, clockwise from top left. Shift + pointer key cycles corners.")
+        .defineInRange("pointerCorner", 0, 0, 3);
     public static final ModConfigSpec.BooleanValue SHADER_WATER = CLIENT
         .comment("Use static water surfaces with supported Complementary shader packs.")
         .define("shaderWater", false);

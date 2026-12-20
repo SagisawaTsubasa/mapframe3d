@@ -43,6 +43,16 @@ final class TerrainRenderer {
      *  refinement spreads over frames instead of landing as two fixed compiles. */
     private static final long BUILD_BUDGET_NANOS = 4_000_000;
     private static TerrainRenderer active;
+
+    // Optional render-thread instrumentation for the isolated dual-board probe.
+    interface Observer {
+        boolean defer(BlockPos position, long ready);
+        void beforePage(UploadBudget budget, int pitch);
+        boolean pausePage(int rows, int height);
+        void submitted(BlockPos anchor, long generation, boolean shadow, Map<BlockPos, MeshBuild.Picture> images);
+        void preview(BlockPos position);
+    }
+    static Observer observer;
     private final Map<BlockPos, Display> displays = new LinkedHashMap<>();
     private final Map<Object, BoardBucket> buckets = new HashMap<>();
     private final ClientTerrain terrain = new ClientTerrain(this::changed,
@@ -50,7 +60,7 @@ final class TerrainRenderer {
     private final LodStore lods = new LodStore();
     private final SurfaceStore surfaces = new SurfaceStore(java.nio.file.Path.of("mapframe3d","lod","v1","surfaces"));
     private final Cleanup cleanup = new Cleanup();
-    private boolean updated;
+    private boolean updated, membershipChanged;
     private int cursor;
     private final ExecutorService preprocess = Executors.newFixedThreadPool(
         Math.clamp(Runtime.getRuntime().availableProcessors() - 2, 1, 4),
@@ -92,6 +102,8 @@ final class TerrainRenderer {
         var scene = new ExportData.Scene();
         if (renderer == null) return scene;
         scene.confirmedChunks = renderer.terrain.confirmedChunks();
+        scene.memory = renderer.memoryUsage();
+        scene.pointer = ClientEvents.pointerReport();
         // Report the same frame as recentFrames, including a zero when a
         // board was out of view. The last draw of a layer can be much older.
         var frame = RenderMetrics.lastCompleted();
@@ -106,7 +118,6 @@ final class TerrainRenderer {
         for (var board : renderer.buckets.values()) {
             if (board.members.isEmpty()) continue;
             scene.boards++;
-            var shown = new TreeMap<Integer,Integer>();
             int building = 0;
             if (!board.slots.isEmpty()) {
                 boolean live = board.page == 0 || !board.liveLayers.isEmpty();
@@ -130,24 +141,81 @@ final class TerrainRenderer {
                 scene.tiles++;
                 for (var preview : display.previews.values())
                     scene.previewChunks.merge(preview.level(), 1, Integer::sum);
-                scene.coverage(display.area, display.chunks);
-                if (display.published == null) continue;
-                shown.merge(display.published.level(), 1, Integer::sum);
-                scene.record(display.published);
-                if (display.published == display.picture && display.joined && display.complete()) scene.readyTiles++;
+                var image = display.visiblePicture();
+                if (board.holding()) {
+                    var pos = display.tile.getBlockPos();
+                    var area = display.area;
+                    scene.pendingPan.add(new ExportData.Scene.PanTile(board.key.toString(), pos.getX(), pos.getY(),
+                        pos.getZ(), board.waitingForArea ? "synchronizing" : "preparing",
+                        image == null ? null : image.volume().area, display.tile.area(), display.chunks.size(),
+                        area.chunksX() * area.chunksZ()));
+                }
+                // Keep current coverage and fog counts on the same visible image.
+                // Report missing target chunks separately while a pan is pending.
+                if (board.holding() && image != null) {
+                    scene.coverage(image.volume().area, image.volume().chunks);
+                    scene.missing(display.area, display.chunks);
+                } else scene.coverage(display.area, display.chunks);
+                if (image == null) continue;
+                scene.record(image);
+                if (!board.holding() && !board.lod.shrinking() && image == display.picture
+                        && display.joined && display.complete())
+                    scene.readyTiles++;
             }
             scene.boardLod.add(new ExportData.Scene.Lod(board.key.toString(), board.lod.distance(),
-                board.lod.target(), board.assembling.size(), building, shown));
+                board.lod.target(), board.assembling.size(), building, new TreeMap<>(board.displayed),
+                board.lastPanMs, board.lastRemovalMs, board.lastPanChunksMs, board.lastPanMeshesMs));
         }
         return scene;
+    }
+
+    private MemoryUsage.Report memoryUsage() {
+        var usage = new MemoryUsage();
+        usage.mesh += uploads.capacity();
+        usage.gpuTexture += atlas.materials.bytes() + ClientEvents.lensBytes();
+        terrain.replay((key, snapshot) -> usage.snapshot(snapshot));
+        for (var display : displays.values()) {
+            display.chunks.values().forEach(usage::snapshot);
+            usage.picture(display.retained);
+            usage.picture(display.published);
+            usage.picture(display.picture);
+            if (display.build != null) display.build.measure(usage);
+        }
+        for (var board : buckets.values()) {
+            usage.mesh += board.memory.capacity();
+            usage.gpuTexture += board.pageBytes + board.pendingPageBytes;
+            board.slots.values().forEach(slot -> slot.measure(usage));
+            board.staging.values().forEach(slot -> slot.measure(usage));
+            board.assembling.values().forEach(usage::picture);
+            if (board.pending != null && board.pending.state() == Future.State.SUCCESS) {
+                var batch = board.pending.resultNow();
+                batch.layers().forEach(usage::layer);
+                if (batch.page() != null) usage.pages += 4L * batch.page().pixels().length;
+            }
+        }
+        return usage.report();
+    }
+
+    static PanTransition.Progress panProgress(BlockPos target) {
+        var display = active == null ? null : active.displays.get(target);
+        if (display == null || display.bucket == null || !display.bucket.panning) return null;
+        var members = display.bucket.members;
+        int chunks = 0, expected = 0, meshes = 0;
+        for (var d : members) {
+            chunks += d.chunks.size();
+            expected += d.area.chunksX() * d.area.chunksZ();
+            if (d.picture != null) meshes++;
+        }
+        return new PanTransition.Progress(chunks, expected, meshes, members.size());
     }
 
     static MapPointer.Hit point(Vec3 eye, Vec3 direction, double range) {
         if (active == null) return null;
         MapPointer.Hit best = null;
         for (var display : active.displays.values()) {
-            if (display.published == null || display.tile.isRemoved() || display.bucket == null) continue;
-            var volume = display.published.volume();
+            var image = display.visiblePicture();
+            if (image == null || display.tile.isRemoved() || display.bucket == null) continue;
+            var volume = image.volume();
             var hit = MapPointer.trace(volume.area, display.tile.getBlockPos(), display.bucket.publishedCut,
                 BASE, eye, direction, range, volume.grid.step(),
                 (i,k) -> volume.grid.hasOwner(volume.area,volume.chunks,i,k), (x,y,z) -> {
@@ -162,8 +230,19 @@ final class TerrainRenderer {
         return best;
     }
 
+    // Snapshot only references to the published generation. Used synchronously
+    // on the render thread, never touching staged uploads or transparent sorts.
+    static OpticalLens.Board lensBoard(MapPointer.Hit hit, Vec3 camera) {
+        var display = active == null ? null : active.displays.get(hit.tile());
+        if (display == null || display.bucket == null || display.visiblePicture() == null) return null;
+        var board = display.bucket;
+        if (board.slots.isEmpty()) return null;
+        return new OpticalLens.Board(board.eye(camera), board.slots, board.page, board.liveLayers, board.publication);
+    }
+
     private void registerReload(RegisterClientReloadListenersEvent event) {
         event.registerReloadListener((ResourceManagerReloadListener) manager -> {
+            ClientEvents.clearWindow();
             displays.values().forEach(Display::invalidate);
             buckets.values().forEach(BoardBucket::dispose);
             buckets.clear();
@@ -182,6 +261,7 @@ final class TerrainRenderer {
 
     private void unload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ClientLevel) {
+            ClientEvents.clearWindow();
             RenderMetrics.reset();
             uploads.close();
             displays.values().forEach(Display::dispose);
@@ -212,7 +292,8 @@ final class TerrainRenderer {
     /** Board membership changed; re-bucket displays. ClientTerrain's own handler runs
      *  first (its listeners register before this class'), so the registry is fresh. */
     private void members(BoardMembers.Members event) {
-        displays.values().forEach(Display::refreshBoard);
+        // Defer until both shadow and main can consume the same decision.
+        membershipChanged = true;
     }
 
     private void render(RenderLevelStageEvent event) {
@@ -264,10 +345,15 @@ final class TerrainRenderer {
             if (tile.isRemoved() || tile.getLevel() != mc.level) {
                 display.dispose();
                 it.remove();
-            } else if (tile.area() != null && tile.world() != null) {
-                display.prepare();
             }
         }
+        for (var bucket : buckets.values()) bucket.reconcile();
+        for (var display : displays.values()) {
+            if (display.bucket != null && display.bucket.waitingForArea) continue;
+            if (display.tile.area() == null || display.tile.world() == null) continue;
+            display.prepare();
+        }
+        membershipChanged = false;
         if (displays.isEmpty()) {
             atlas.close();
             uploads.close();
@@ -277,7 +363,7 @@ final class TerrainRenderer {
         int range = MapFrame3D.DISTANCE.get();
         long now = System.nanoTime();
         for (var bucket : buckets.values()) {
-            if (bucket.members.isEmpty()) continue;
+            if (bucket.members.isEmpty() || bucket.waitingForArea) continue;
             var first = bucket.members.getFirst();
             double distance = first.board.distance(camera, first.tile.getBlockPos(),
                 BASE + first.area.height() * (double) bucket.scale);
@@ -291,7 +377,7 @@ final class TerrainRenderer {
         for (int i = 0; i < work.size() && System.nanoTime() < deadline; i++) {
             cursor = (cursor + 1) % work.size();
             var display = work.get(cursor);
-            if (display.area != null) display.advance(mc.level, deadline);
+            if (display.bucket != null && !display.bucket.waitingForArea) display.advance(mc.level, deadline);
         }
         var ready = new ArrayList<BoardBucket>();
         for (var it = buckets.values().iterator(); it.hasNext();) {
@@ -299,7 +385,7 @@ final class TerrainRenderer {
             if (board.members.isEmpty()) {
                 board.dispose();
                 it.remove();
-            } else ready.add(board);
+            } else if (!board.waitingForArea) ready.add(board);
         }
         uploads.beginFrame();
         for (int i = 0; i < ready.size(); i++) ready.get((uploadCursor + i) % ready.size()).flush(camera);
@@ -312,7 +398,9 @@ final class TerrainRenderer {
         var buffers = mc.renderBuffers().bufferSource();
         RenderType layer = null;
         for (var display : displays.values()) {
-            if (display.previews.isEmpty() || !display.visible(event)) continue;
+            if (display.previews.isEmpty() || !display.visible(event)
+                    || display.bucket == null || display.bucket.holding()) continue;
+            if (observer != null) observer.preview(display.tile.getBlockPos());
             if (layer == null) layer = RenderType.entityCutoutNoCull(net.minecraft.world.inventory.InventoryMenu.BLOCK_ATLAS);
             var pos = display.tile.getBlockPos();
             pose.pushPose();
@@ -340,7 +428,7 @@ final class TerrainRenderer {
         if (layer == null) {
             drawPreviews(event, mc, camera);
             for (var display : displays.values()) {
-                var picture = display.published;
+                var picture = display.visiblePicture();
                 if (picture == null || picture.level() != 0 || !display.visible(event)) continue;
                 var tile = display.tile;
                 var pos = tile.getBlockPos();
@@ -350,7 +438,9 @@ final class TerrainRenderer {
                 try {
                     pose.translate(pos.getX() - camera.x, pos.getY() + BASE - camera.y, pos.getZ() - camera.z);
                     pose.scale(scale, scale, scale);
-                    for (var mesh : picture.meshes().values()) mesh.blockEntities(tile, pose);
+                    var source = picture.volume().area;
+                    int floor = source.bottom() + display.bucket.publishedCut;
+                    for (var mesh : picture.meshes().values()) mesh.blockEntities(source, floor, pose);
                 } finally { pose.popPose(); }
             }
             return;
@@ -374,7 +464,12 @@ final class TerrainRenderer {
             var model = event.getModelViewMatrix();
             if (RenderSystem.getShader().CHUNK_OFFSET == null)
                 model = new Matrix4f(model).translate(-eye.x, -eye.y, -eye.z);
-            drawPart(board.slots.get(layer), model, event.getProjectionMatrix(), eye, board.memory);
+            int submitted = drawPart(board.slots.get(layer), model, event.getProjectionMatrix(), eye, board.memory);
+            if (observer != null && submitted > 0) {
+                var images = new HashMap<BlockPos, MeshBuild.Picture>();
+                for (var d : board.members) images.put(d.tile.getBlockPos(), d.visiblePicture());
+                observer.submitted(board.anchor, board.generation, RenderMetrics.probeShadow(), images);
+            }
         }
     }
 
@@ -407,12 +502,12 @@ final class TerrainRenderer {
         return target;
     }
 
-    private void drawPart(TerrainMesh.Layer part, Matrix4f model, Matrix4f projection,
+    private int drawPart(TerrainMesh.Layer part, Matrix4f model, Matrix4f projection,
                                  Vector3f eye, ByteBufferBuilder indices) {
         var offset = RenderSystem.getShader().CHUNK_OFFSET;
         if (offset != null) offset.set(-eye.x, -eye.y, -eye.z);
         try {
-            part.draw(model, projection, eye, indices, atlas.materials, uploads);
+            return part.draw(model, projection, eye, indices, atlas.materials, uploads);
         } finally {
             if (offset != null) offset.set(0.0F, 0.0F, 0.0F);
         }
@@ -470,12 +565,16 @@ final class TerrainRenderer {
      * The old wall is therefore present until the very frame its neighbor can draw. */
     private final class BoardBucket {
         final BoardLod lod = new BoardLod();
+        // The old combined buffer may still include a just-detached tile.
+        final Map<Integer, Integer> displayed = new TreeMap<>();
         final Object key;
         final BlockPos anchor;
         final float scale;
         final SequencedSet<Display> members = new LinkedHashSet<>();
-        final ByteBufferBuilder memory = new ByteBufferBuilder(32768);
+        final MemoryUsage.Buffer memory = new MemoryUsage.Buffer();
+        private long pageBytes, pendingPageBytes;
         private Map<RenderType, TerrainMesh.Layer> slots = new IdentityHashMap<>();
+        private Object publication;
         private final Map<Display, MeshBuild.Picture> assembling = new LinkedHashMap<>();
         private CompletableFuture<SurfaceBake.Batch> pending;
         private final Map<RenderType, TerrainMesh.Layer> staging = new IdentityHashMap<>();
@@ -487,19 +586,60 @@ final class TerrainRenderer {
         private boolean waterMapped;
         private Map<Long,Integer> edges;
         private boolean dirty, waitingForPreview, refresh = true;
+        private BoardMembers layout;
+        private boolean waitingForArea, panning, returning;
+        private boolean temporaryPage, stagingTemporaryPage;
         private int cut, publishedCut;
         private boolean fog, shaderWater;
-        private long retry, coalesceUntil;
+        private long retry, coalesceUntil, generation;
+        private long panStart, removalStart, lastPanMs = -1, lastRemovalMs = -1;
+        private long chunksMs, meshesMs, lastPanChunksMs = -1, lastPanMeshesMs = -1;
 
         BoardBucket(Object key, BlockPos anchor, int width) {
             this.key = key;
             this.anchor = anchor;
             scale = 1.0F / width;
+            layout = terrain.boards().get(key);
         }
 
         Vector3f eye(Vec3 camera) {
             return new Vector3f((float)(camera.x - anchor.getX()),
                 (float)(camera.y - anchor.getY() - BASE), (float)(camera.z - anchor.getZ()));
+        }
+
+        boolean holding() { return waitingForArea || panning; }
+
+        // Keep slots, page, cut and hit data together. No worker publishes directly:
+        // cancel() detaches the old future, even on A -> B -> A with identical hashes.
+        void reconcile() {
+            if (members.isEmpty() || !(key instanceof UUID)) return;
+            if (!membershipChanged && !waitingForArea && members.stream().allMatch(Display::unchanged)) return;
+            var latest = terrain.boards().get(key);
+            var areas = new HashMap<Long, Area>();
+            boolean sameWorld = true;
+            for (var d : members) {
+                sameWorld &= Objects.equals(d.world, d.tile.world());
+                areas.put(d.tile.getBlockPos().asLong(), d.tile.area());
+            }
+            var action = sameWorld && layout != null && members.stream().anyMatch(d -> d.visiblePicture() != null)
+                ? PanTransition.resolve(layout, latest, areas) : PanTransition.Action.RESET;
+            waitingForArea = action == PanTransition.Action.WAIT;
+            if (waitingForArea) return;
+            layout = latest;
+            if (action == PanTransition.Action.MOVE) {
+                cancel();
+                panning = true;
+                panStart = System.nanoTime();
+                chunksMs = meshesMs = -1;
+                for (var d : members) d.beginPan();
+                returning = members.stream().allMatch(d -> d.retained != null && d.retainedJoined
+                    && d.retained.volume().area.equals(d.area));
+            } else if (action == PanTransition.Action.RESET && panning) {
+                cancel();
+                retire();
+                for (var d : members) d.retained = null;
+                panning = false;
+            }
         }
 
         void cancel() {
@@ -509,6 +649,7 @@ final class TerrainRenderer {
             staging.clear();
             if (pendingPage != 0) TextureUtil.releaseTextureId(pendingPage);
             pendingPage = row = layerIndex = offset = 0;
+            pendingPageBytes = 0;
             pending = null;
             geometryInFlight = null;
             assembling.clear();
@@ -518,12 +659,44 @@ final class TerrainRenderer {
 
         void remove(Display display) {
             members.remove(display);
+            if (display.visiblePicture() != null && !slots.isEmpty() && !members.isEmpty()) {
+                if (!lod.shrinking()) removalStart = System.nanoTime();
+                lod.removed();
+            }
+            if (holding()) {
+                // Physical removal is not a reversible source change. The old
+                // combined geometry still includes this tile and cannot survive it.
+                retire();
+                for (var member : members) member.retained = member.published = null;
+                waitingForArea = panning = false;
+            }
             refresh = true;
             cancel();
         }
 
         void flush(Vec3 camera) {
             var first = members.getFirst();
+            // If the viewer backed away during an interactive L2 swap, this
+            // preview has become the final level and merits the normal bake.
+            if (temporaryPage && lod.target() == 2) dirty = refresh = true;
+            // An in-flight reversal can reuse the still displayed generation,
+            // but only after confirming every chunk including any live edits.
+            boolean received = panning && members.stream().allMatch(d ->
+                d.chunks.size() == d.area.chunksX() * d.area.chunksZ());
+            if (received && chunksMs < 0) chunksMs = (System.nanoTime() - panStart) / 1_000_000L;
+            if (received && returning) {
+                returning = false;
+                if (members.stream().allMatch(d -> PanTransition.current(d.retained, d.area, d.chunks))) {
+                    cancel();
+                    for (var d : members) d.resume();
+                    panning = false;
+                }
+            }
+            // A panned board's first publication is a complete L2 batch. Empty
+            // geometry (including fog with fog disabled) is valid coverage.
+            if (panning && members.stream().anyMatch(d -> !PanTransition.ready(d.picture, d.area, first.steps[2])))
+                return;
+            if (panning && meshesMs < 0) meshesMs = (System.nanoTime() - panStart) / 1_000_000L;
             int floor = first.tile.floor() - first.area.bottom();
             boolean showFog = MapFrame3D.FOG.get();
             int edge = MapFrame3D.TEXTURE.get();
@@ -547,10 +720,12 @@ final class TerrainRenderer {
                     if (edges != null && RenderMetrics.sink != null) RenderMetrics.sink.publishedEdges(edges);
                     assembling.forEach((display, picture) -> {
                         display.published = picture;
+                        display.retained = null;
                         display.previews.keySet().removeIf(k -> picture.meshes().containsKey(k.pos().toLong()));
                         display.joined = display.joining;
                         if (picture == display.picture) display.changed.published();
                     });
+                    panning = false;
                     pending = null;
                     assembling.clear();
                 } catch (RuntimeException failure) {
@@ -569,7 +744,7 @@ final class TerrainRenderer {
             }
             // Existing, fully received members change resolution together.
             // A new tile, stalled stream or failed model never blocks the board.
-            if (members.stream().anyMatch(Display::switching) &&
+            if ((lod.shrinking() || members.stream().anyMatch(Display::switching)) &&
                 members.stream().anyMatch(Display::awaitingSwitch)) return;
             // A burst of adjacent completions should produce one replacement.
             // Never wait for a missing packet or hold a completed tile indefinitely.
@@ -603,6 +778,7 @@ final class TerrainRenderer {
             for (int i = 0; i < layers.size(); i++) if (layers.get(i).sortOnUpload()) sorted.add(i);
             edges = RenderMetrics.sink != null && RenderMetrics.sink.observeEdges() ? new HashMap<>() : null;
             if (tiles.isEmpty()) {
+                stagingTemporaryPage = false;
                 upload(new SurfaceBake.Batch(List.of(), null, 0, 0), eye(camera));
                 waterQuads = waterSides = waterSeams = 0;
                 waterMapped = false;
@@ -623,12 +799,17 @@ final class TerrainRenderer {
             // packs may override alpha tests, UVs or move terrain arbitrarily.
             var coverage = (entityOffset >= 0 || format == DefaultVertexFormat.BLOCK)
                 ? new CutoutCoverage(layers.indexOf(RenderType.cutoutMipped()), width, entityOffset) : null;
+            // A short-lived L2 transaction should not wait for a full surface
+            // sheet (up to 64 MiB) before the first changed frame.
+            boolean temporary = (panning || lod.shrinking()) && lod.target() < 2 && together && stage.level() == 2;
+            stagingTemporaryPage = temporary;
             pending = CompletableFuture.supplyAsync(() -> {
                 var geometry = batch.build();
                 batch.checkActive();
                 var packing = catalog.packLayers(geometry, layout, coverage, batch::checkActive);
                 batch.checkActive();
-                var baked = packing.assemble(geometry, surfaces, solid, cutout, width, layout);
+                var baked = temporary ? packing.unmerged(geometry)
+                    : packing.assemble(geometry, surfaces, solid, cutout, width, layout);
                 batch.checkActive();
                 return baked.prepareUpload(coverage);
             }, assembly);
@@ -637,8 +818,11 @@ final class TerrainRenderer {
         private boolean upload(SurfaceBake.Batch batch, Vector3f eye) {
             var sheet = batch.page();
             if (sheet != null && row < sheet.height()) {
+                if (panning && observer != null && row == 0) observer.beforePage(uploads, sheet.width() * 4);
+                if (panning && observer != null && row > 0 && observer.pausePage(row, sheet.height())) return false;
                 if (pendingPage == 0) pendingPage = TextureUtil.generateTextureId();
                 row = FrozenAtlas.pageRows(sheet, pendingPage, row, uploads);
+                if (row > 0) pendingPageBytes = sheet.bytes();
                 if (row < sheet.height()) return false;
             }
             var layers = RenderType.chunkBufferLayers();
@@ -675,10 +859,25 @@ final class TerrainRenderer {
                 offset = 0;
             }
             slots.values().forEach(TerrainMesh.Layer::close);
+            generation++;
+            publication = new Object();
+            long now = System.nanoTime();
+            if (panning) {
+                lastPanMs = (now - panStart) / 1_000_000L;
+                lastPanChunksMs = chunksMs;
+                lastPanMeshesMs = meshesMs;
+            }
+            if (lod.shrinking()) lastRemovalMs = (now - removalStart) / 1_000_000L;
+            temporaryPage = stagingTemporaryPage;
+            displayed.clear();
+            for (var picture : assembling.values()) displayed.merge(picture.level(), 1, Integer::sum);
+            lod.published();
             slots = new IdentityHashMap<>(staging);
             staging.clear();
             if (page != 0) TextureUtil.releaseTextureId(page);
             page = pendingPage;
+            pageBytes = pendingPageBytes;
+            pendingPageBytes = 0;
             publishedCut = cut;
             refresh = false;
             publishedEdge = sheet == null ? 16 : sheet.edge();
@@ -692,12 +891,21 @@ final class TerrainRenderer {
             return true;
         }
 
-        void dispose() {
-            cancel();
+        private void retire() {
+            temporaryPage = false;
+            displayed.clear();
             slots.values().forEach(TerrainMesh.Layer::close);
             slots.clear();
             if (page != 0) com.mojang.blaze3d.platform.TextureUtil.releaseTextureId(page);
             page = 0;
+            pageBytes = 0;
+            waterQuads = waterSides = waterSeams = 0;
+            waterMapped = false;
+        }
+
+        void dispose() {
+            cancel();
+            retire();
             memory.close();
         }
     }
@@ -716,8 +924,8 @@ final class TerrainRenderer {
         private BoardBucket bucket;
         private MeshBuild build;
         private final Map<Terrain.Key, TerrainPreview> previews = new HashMap<>();
-        private MeshBuild.Picture picture, published;
-        private boolean joined, joining;
+        private MeshBuild.Picture picture, published, retained;
+        private boolean joined, joining, retainedJoined;
         private int target = -1, next = 2;
         private int[] steps;
         private long retry;
@@ -759,18 +967,54 @@ final class TerrainRenderer {
                 && (picture.level() != target || picture.volume().grid.step() != steps[target]);
         }
 
+        MeshBuild.Picture visiblePicture() { return retained != null ? retained : published; }
+
+        boolean unchanged() {
+            return area.equals(tile.area()) && world.equals(tile.world());
+        }
+
+        void resume() {
+            stopBuild();
+            changed.clear();
+            picture = published = retained;
+            retained = null;
+            joined = true;
+            next = TileUpdates.firstStage(picture.level(), target, false);
+            previews.clear();
+            retry = 0;
+        }
+
+        void beginPan() {
+            if (retained == null) retainedJoined = joined;
+            retained = visiblePicture();
+            stopBuild();
+            picture = published = null;
+            joined = false;
+            next = 2;
+            retry = 0;
+            changed.clear();
+            chunks.clear();
+            previews.clear();
+            area = tile.area();
+            board = new BoardIndex(tile.getBlockPos().asLong(), area, terrain.boards());
+            replay();
+        }
+
+        private void replay() {
+            terrain.replay(this::accept);
+            terrain.previews().forEach(this::preview);
+            var metrics = RenderMetrics.sink;
+            if (metrics != null) metrics.displayReset(this, "replay");
+        }
+
         void prepare() {
-            if (!tile.area().equals(area) || !tile.world().equals(world)) {
+            if (area == null || !unchanged()) {
                 dispose();
                 area = tile.area();
                 world = tile.world();
                 refreshBoard();
-                terrain.replay(this::accept);
-                terrain.previews().forEach(this::preview);
-                var metrics = RenderMetrics.sink;
-                if (metrics != null) metrics.displayReset(this, "replay");
-            }
-            if (bucket == null) attach();
+                replay();
+            } else if (membershipChanged || bucket == null) refreshBoard();
         }
 
         void select(int wanted, int[] fresh) {
@@ -832,6 +1076,9 @@ final class TerrainRenderer {
             int expected = area.chunksX() * area.chunksZ();
             int built = picture == null ? 0 : picture.meshes().size();
             if (build == null) {
+                if (bucket.panning && chunks.size() != expected) return;
+                if (bucket.panning && observer != null && observer.defer(tile.getBlockPos(),
+                        bucket.members.stream().filter(d -> d.picture != null).count())) return;
                 if (!changed.canStart(expected, chunks.size(), built, System.nanoTime())) return;
                 if (built < expected) next = 2;
                 else if (bucket.waitingForPreview && picture.level() == 2 && next == 1) return;
@@ -851,7 +1098,7 @@ final class TerrainRenderer {
                         && picture.volume().grid.step() == steps[target];
                     var dirty = changed.begin(chunks.keySet(), partial, publish);
                     build = new MeshBuild(lods, preprocess, world, area, next, steps[next], chunks, dirty,
-                        partial && next == target ? picture : null, atlasLayout.resultNow());
+                        partial && next == target ? picture : null, atlasLayout.resultNow(), bucket.panning);
                 }
                 if (!build.advance(client, deadline)) return;
                 var ready = build.picture();
@@ -885,7 +1132,14 @@ final class TerrainRenderer {
         private void attach() {
             var owner = bucketFor(this);
             owner.members.add(this);
-            if (picture != null) {
+            // A newly loaded member must join the same complete L2 transaction.
+            // An earlier batch or a partial standalone tile cannot satisfy it.
+            if (owner.panning && (picture != null || build != null)) {
+                retained = published = null;
+                beginPan();
+            }
+            if (owner.panning || picture != null) {
+                if (owner.panning) owner.chunksMs = owner.meshesMs = -1;
                 owner.refresh = true;
                 owner.cancel();
             }
@@ -901,7 +1155,7 @@ final class TerrainRenderer {
             stopBuild();
             if (bucket != null) bucket.remove(this);
             bucket = null;
-            picture = published = null;
+            picture = published = retained = null;
             joined = false;
             changed.clear();
             next = 2;

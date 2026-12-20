@@ -68,6 +68,40 @@ class BoardsTest {
         return plan.board();
     }
 
+    @Test void centerPacketCarriesOnlyThePhysicalTarget() {
+        var buf = new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+        try {
+            var packet = new Pan.Center(origin);
+            Pan.Center.CODEC.encode(buf,packet);
+            assertEquals(Long.BYTES,buf.readableBytes());
+            assertEquals(packet,Pan.Center.CODEC.decode(buf));
+        } finally { buf.release(); }
+    }
+
+    @Test void centerUsesVanillaMapGridEvenForNegativePositionsAndHoles() {
+        var middle = new BlockPos(-65,64,-321);
+        var board = place(middle.west(), true);
+        place(middle, true);
+        place(middle.east(), true);
+        boards.remove(middle);
+        assertTrue(boards.center(board, a -> true));
+        assertEquals(new Area(map.dimension(), -192, -448, 1, 0, 256), board.at(middle));
+        assertEquals(board.at(middle).offset(-1, 0), board.tiles.get(middle.west()));
+        assertEquals(board.at(middle).offset(1, 0), board.tiles.get(middle.east()));
+        assertFalse(boards.center(board, a -> true));
+    }
+
+    @Test void evenBoardChoosesNorthwestCenterAndChecksEveryMapBeforeMoving() {
+        var board = place(origin, true);
+        place(origin.east(), true);
+        place(origin.south(), true);
+        assertFalse(boards.center(board, a -> a.x() != 320));
+        assertEquals(map, board.at(origin));
+        assertTrue(boards.center(board, a -> true));
+        assertEquals(new Area(map.dimension(), 64, 64, 1, 0, 256), board.at(origin));
+        assertEquals(board.at(origin).offset(0,1), board.tiles.get(origin.south()));
+    }
+
     @Test void expansionUsesMapScaleAndDimension() {
         var board = place(origin, false);
         assertNull(boards.plan(origin.east(), false, map));

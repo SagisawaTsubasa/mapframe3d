@@ -71,6 +71,50 @@ class TerrainPreviewTest {
         assertTrue(q.contains(key));
     }
 
+    @Test void panReceiptsAndTimeoutsDoNotWaitBehindOrdinaryPreviews() {
+        var q = new PreviewQueue<String>();
+        q.defer(frame,10,"ordinary");
+        var pan = new Terrain(new Terrain.Key(key.world(),"d",2,1),new byte[12]);
+        long ticket = q.defer(pan,11,"hit",true);
+        q.defer(pan,11,"cold",true);
+        q.defer(pan,11,"slow",true);
+        q.cached("hit",new TerrainPreview.Cached(pan.key(),ticket));
+        var sent = new ArrayList<String>();
+        q.drain(14,4,(who,data) -> fail());
+        q.drain(15,1,(who,data) -> sent.add(who));
+        assertEquals(List.of("cold","slow"),sent);
+        assertFalse(q.contains(pan.key()));
+        assertTrue(q.contains(frame.key()));
+        q.drain(22,1,(who,data) -> sent.add(who));
+        assertEquals(List.of("cold","slow","ordinary"),sent);
+    }
+
+    @Test void smallPanMissesDrainOneCaptureGroupPerTickAcrossViewers() {
+        var queue = new PreviewQueue<Integer>();
+        for (int i = 0; i < 17; i++) queue.defer(frame, 1, i, true);
+        var sent = new LinkedHashSet<Integer>();
+        queue.drain(5, 0, (viewer, packet) -> assertTrue(sent.add(viewer)));
+        assertEquals(16, sent.size());
+        assertTrue(queue.contains(frame.key()));
+        queue.drain(6, 0, (viewer, packet) -> assertTrue(sent.add(viewer)));
+        assertEquals(17, sent.size());
+        assertFalse(queue.contains(frame.key()));
+    }
+
+    @Test void largeMotionPacketsCannotConsumeExtraBandwidthOrStarveOrdinaryDelivery() {
+        var q = new PreviewQueue<String>();
+        var pan = new Terrain(new Terrain.Key(key.world(),"d",2,1),new byte[Terrain.LIMIT]);
+        q.defer(pan,10,"a",true);
+        q.defer(pan,10,"b",true);
+        q.defer(frame,10,"ordinary");
+        var sent = new ArrayList<String>();
+        q.drain(22,1,(who,data) -> sent.add(who));
+        assertEquals(List.of("a","ordinary"),sent);
+        assertTrue(q.contains(pan.key()));
+        q.drain(23,1,(who,data) -> sent.add(who));
+        assertEquals(List.of("a","ordinary","b"),sent);
+    }
+
     @Test void fullQueueUsesBackpressureAndReclaimsSharedBytesOnRelease() {
         var q = new PreviewQueue<String>();
         int count = 0;

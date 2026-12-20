@@ -16,14 +16,20 @@ final class ExportData {
 
     static final class Scene {
         final SnapshotVersion snapshotVersion = SnapshotVersion.CURRENT;
+        MemoryUsage.Report memory = new MemoryUsage().report();
+        PointerWindow.Report pointer;
         String atlasLayout;
         int confirmedChunks;
         final java.util.Map<Integer,Integer> previewChunks = new java.util.TreeMap<>();
         record Lod(String board, double distance, int target, int assembling, int building,
-                   java.util.Map<Integer,Integer> displayed) {}
+                   java.util.Map<Integer,Integer> displayed, long lastPanMs, long lastRemovalMs,
+                   long lastPanChunksMs, long lastPanMeshesMs) {}
         final java.util.List<Lod> boardLod = new java.util.ArrayList<>();
         record Atlas(String board, int compactEdge, java.util.Map<Integer,String> liveLayers) {}
         final java.util.List<Atlas> boardAtlas = new java.util.ArrayList<>();
+        record PanTile(String board, int x, int y, int z, String state, dev.mapframe3d.Area visible,
+                       dev.mapframe3d.Area requested, int received, int expected) {}
+        final java.util.List<PanTile> pendingPan = new java.util.ArrayList<>();
         record Missing(String dimension, int x, int z) {}
         final java.util.List<Missing> missingChunks = new java.util.ArrayList<>();
         boolean shaderWaterRequested;
@@ -43,7 +49,11 @@ final class ExportData {
             int expected = area.chunksX() * area.chunksZ();
             expectedChunks += expected;
             receivedChunks += chunks.size();
-            if (chunks.size() == expected || missingChunks.size() >= 64) return;
+            missing(area, chunks);
+        }
+
+        void missing(dev.mapframe3d.Area area, it.unimi.dsi.fastutil.longs.Long2ObjectMap<Snapshot> chunks) {
+            if (chunks.size() == area.chunksX() * area.chunksZ() || missingChunks.size() >= 64) return;
             for (int x = area.minX() >> 4; x <= (area.minX()+area.width()-1) >> 4; x++)
                 for (int z = area.minZ() >> 4; z <= (area.minZ()+area.width()-1) >> 4; z++) {
                     if (!chunks.containsKey(net.minecraft.world.level.ChunkPos.asLong(x,z)))

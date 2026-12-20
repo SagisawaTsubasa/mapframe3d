@@ -9,6 +9,13 @@ final class BoardLod {
     private double distance;
     private long lastArrival;
     private boolean receiving;
+    private boolean shrinking;
+
+    // Drop the removed geometry in one coarse transaction. Keep tracking
+    // distance so refinement resumes immediately after that GPU swap.
+    void removed() { shrinking = true; }
+    void published() { shrinking = false; }
+    boolean shrinking() { return shrinking; }
 
     void arrived(long now) {
         lastArrival = now;
@@ -43,7 +50,7 @@ final class BoardLod {
             candidate = -1;
         }
         this.range = range;
-        return level;
+        return shrinking ? 2 : level;
     }
 
     int target() { return level; }

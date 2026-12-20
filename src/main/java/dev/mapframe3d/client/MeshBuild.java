@@ -23,7 +23,12 @@ final class MeshBuild implements AutoCloseable {
             disk.cancel(false);
         }
     }
-    private static final int WINDOW = 8;
+    // Only short-lived coarse replacements get a wider disk queue. Detailed
+    // chunks retain the smaller cap on decompressed mesh payloads.
+    static int readWindow(boolean panning, int level) {
+        return panning && level == 2 ? 24 : 8;
+    }
+    private final int window;
     private final LodStore store;
     private final Executor worker;
     private final UUID world;
@@ -38,7 +43,8 @@ final class MeshBuild implements AutoCloseable {
     private TerrainView view;
 
     MeshBuild(LodStore store, Executor worker, UUID world, Area area, int level, int step,
-              Long2ObjectMap<Snapshot> source, LongSet dirty, Picture reuse, long atlasLayout) {
+              Long2ObjectMap<Snapshot> source, LongSet dirty, Picture reuse, long atlasLayout, boolean panning) {
+        window = readWindow(panning, level);
         this.atlasLayout = atlasLayout;
         this.store = store;
         this.worker = worker;
@@ -66,7 +72,7 @@ final class MeshBuild implements AutoCloseable {
 
     boolean advance(ClientLevel client, long deadline) {
         while (System.nanoTime() < deadline) {
-            while (queue.hasNext() && reads.size() < WINDOW) {
+            while (queue.hasNext() && reads.size() < window) {
                 var pos = new ChunkPos(queue.nextLong());
                 var key = new Terrain.Key(world, volume.area.dimension(), pos.x, pos.z);
                 var format = LodStore.format(RenderType.solid());
@@ -134,6 +140,18 @@ final class MeshBuild implements AutoCloseable {
             if (entity != null && !(entity instanceof TileEntity)) out.add(entity);
         }
         return out;
+    }
+
+    void measure(MemoryUsage usage) {
+        volume.chunks.values().forEach(usage::snapshot);
+        if (prepared.state() == Future.State.SUCCESS) usage.mesh += volume.payloadBytes();
+        result.values().forEach(usage::tile);
+        if (builder != null) builder.measure(usage);
+        for (var read : reads) {
+            if (read.disk.state() == Future.State.SUCCESS && read.disk.resultNow() != null)
+                read.disk.resultNow().forEach(usage::raw);
+            if (read.data.state() == Future.State.SUCCESS) usage.longs(read.data.resultNow().detailed);
+        }
     }
 
     Picture picture() {

@@ -4,6 +4,45 @@
 
 This file is written in Chinese. Each version starts with a one-line English summary.
 
+## [0.3.2.12] — 2026-12-20
+
+*Renamed to PinPan. No gameplay changes.*
+
+### 变更
+
+- 模组改名为 PinPan（原 MapFrame3D）。内部标识仍为 `mapframe3d`，已有的配置、缓存和已放置的沙盘不受影响。
+
+## [0.3.2.11] — 2026-12-20
+
+*4× base zoom, a separate 3D view of the targeted board and pipelined reads during panning.*
+
+- 激光笔基础倍率调到 4 倍。第一人称命中时默认在小窗中重绘沙盘，显示 3D 标记。关闭 `pointerOptical` 可恢复屏幕取样。
+- 平移时提前读下一批新区块，扩大粗网格的读取窗口。功能条旁即时提示输入方向，底部显示区块和网格准备进度。
+- `/mf3d_export` 新增放大窗重绘帧数、额外面数，以及平移到区块收齐、粗网格齐备的时间。
+
+## [0.3.2.10] — 2026-12-20
+
+*Revised board controls, movable pointer magnifier, and faster updates when panning or removing a tile.*
+
+### 变更
+
+- Alt+滚轮选择高度、水平或居中。Ctrl+滚轮调高度或沿玩家朝向平移，居中用右键确认。普通滚轮仍然切换快捷栏。
+- 激光笔放大窗在整帧结束时合成，Shift+V 可切换四角并保存位置。提前渲染手部时也会检查本帧的瞄准位置。
+- 平移时优先推送新区域缺少的区块。拆板后先用较粗的网格更新剩余地图，再恢复到当前距离对应的精度。
+- `/mf3d_export` 可查看最近一次平移和拆板的客户端耗时，以及放大窗的绘制记录。
+
+## [0.3.2.9] — 2026-12-20
+
+*Continuous board panning, pointer zoom in either hand, memory reporting and board controls.*
+
+### 变更
+
+- 整盘平移时保留上一次画面和命中坐标，新区域完整就绪后一起切换。
+- 持激光笔时即使没有瞄准地形也能看到放大窗。放大窗独立取样，兼容主副手。
+- `/mf3d_export` 增加 `current.memory`，分项报告客户端沙盘占用。
+- 对准底板后用 Alt+滚轮选择功能，滚轮调节，Home 将整盘居中。原有 Ctrl 快捷键保留。
+- 拆盘时掉落当前区域的地图。区域改变后创建新地图，保留原地图的其他副本。
+
 ## [0.3.2.8] — 2026-12-19
 
 *Board water face culling, frustum culling, snapshot version header.*

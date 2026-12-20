@@ -10,6 +10,8 @@ final class UploadBudget implements AutoCloseable {
     private int remaining;
     private ByteBuffer staging;
 
+    int capacity() { return staging == null ? 0 : staging.capacity(); }
+
     void beginFrame() { remaining = LIMIT; }
 
     int take(int bytes, int alignment) {

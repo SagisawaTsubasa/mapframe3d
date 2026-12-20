@@ -1,8 +1,8 @@
-# MapFrame3D
+# PinPan
 
 **中文：** [README.md](README.md)
 
-MapFrame3D turns filled maps placed on the ground into one-block-wide miniature 3D terrain for Minecraft 1.21.1 (NeoForge). Adjacent maps join into a single sand table, so a whole landscape fits on your floor.
+PinPan turns filled maps placed on the ground into one-block-wide miniature 3D terrain for Minecraft 1.21.1 (NeoForge). Adjacent maps join into a single sand table, so a whole landscape fits on your floor.
 
 - Minecraft 1.21.1 / NeoForge 21.1.x / Java 21
 - One JAR for both client and server (singleplayer only needs the client)
@@ -12,8 +12,8 @@ MapFrame3D turns filled maps placed on the ground into one-block-wide miniature 
 
 - **Miniature terrain**: each map occupies one block and shows its region as 3D terrain. Block entities are drawn separately at the finest level.
 - **Multi-map sand tables**: lay maps edge to edge at the same height and they form one board. Seam faces are culled and transparent faces are sorted across the whole board.
-- **Layer scrolling**: aim at a board and press Ctrl+Scroll to raise or lower the displayed bottom layer.
-- **Panning**: aim at a board and press Ctrl+Arrow keys to shift the displayed region by one map in the direction you face. All connected maps move together.
+- Select **Height** and use Ctrl+Wheel to raise or lower the bottom layer.
+- Select **Horizontal** and use Ctrl+Wheel to move all connected maps forward or backward.
 - **Sand table pointer**: right-click terrain inside a board to print its original dimension and coordinates in chat. Press V to toggle the magnify-and-highlight window.
 - **Comparator output**: a redstone comparator next to any tile reads the collection progress of the whole board (0–15).
 - **Three levels of detail**: nearby boards are drawn in full detail, distant ones switch to coarser levels. Each level is cached on disk, so switching back does not rebuild it.
@@ -34,18 +34,21 @@ Optional: Iris with a shader pack. Boards render correctly under shaders; with C
 
 - Right-click the sturdy top face of a block with a filled map. The map turns into a sand table tile in place. An empty map is filled with your current position.
 - Placing a filled map right next to an existing tile is refused, as is a gap between two separate boards.
-- Break the tile or remove its support block to get the original map back.
+- Breaking a tile drops a map of its current region. If the region changed, the map gets a new ID and fills in as you explore. Other copies keep their original region.
 
-### Scrolling and panning
+### Scrolling, panning and centering
 
-- Aim at a board and press **Ctrl+Scroll**: scroll up to lower the displayed bottom of the board, scroll down to raise it. Default is 4 layers per notch.
-- Aim at a board and press **Ctrl+Arrow keys**: up, right, down and left map to forward, right, backward and left relative to where you are looking. Each press shifts the view by one map; the maps themselves stay put.
+- Aim at a tile and use **Alt+Wheel** to select a tool. Scrolling normally still changes the hotbar slot.
+- With **Height** selected, hold Ctrl and scroll up to lower the bottom cut or down to raise it. The default step is four layers.
+- With **Horizontal** selected, hold Ctrl and scroll up to move terrain one map in the direction you face or down to reverse it. An arrow immediately echoes your input. Once the client detects a move, the bar tracks incoming chunks and mesh preparation. The old view and coordinates stay together until the whole board is ready.
+- Select **Center** and right-click a tile to center the board once on its local vanilla map. Even spans use the western or northern middle tile. This works in the source dimension. Switch back to Height or Horizontal to read coordinates with the pointer.
 
 ### Sand table pointer
 
 - Craft it from one redstone dust, one copper ingot and one amethyst shard (shapeless).
 - Right-click terrain inside a board to print the source dimension and the original block coordinates in chat.
-- Press **V** to toggle the magnify-and-highlight window: a separate window shows a magnified view and outlines the block you are pointing at. Magnification adapts to distance and can be scaled with `pointerMultiplier`.
+- Press **V** to toggle assistance. With the pointer in either hand, press **Shift+V** to move the magnifier clockwise through the four corners. The game saves the position. Zoom starts at 4× and increases with hit distance up to 10× before applying `pointerMultiplier`. Right-click still reports coordinates with assistance off.
+- On a first-person hit, the **3D** inset redraws the selected board through a narrower field of view. It keeps the main camera unchanged and uses the current board detail and texture resolution. The inset uses separate shading and excludes surrounding scenery, dynamic block entities and shader pack post-processing. Misses and unsupported views magnify the center of the screen. Turn off `pointerOptical` if the extra draw costs too much.
 
 ### Comparator
 
@@ -62,6 +65,8 @@ The client config lives in `config/mapframe3d-client.toml`, the server config in
 | `cleanColdSnapshots` | client | true | Delete disk snapshots unused for seven days |
 | `showFog` | client | true | Show ungenerated chunks as fog faces |
 | `pointerMultiplier` | client | 1.0 | Multiplier for the pointer window magnification (0.5–4.0) |
+| `pointerOptical` | client | true | Redraw the targeted board in 3D. Disable to always magnify screen pixels. |
+| `pointerCorner` | client | 0 | Window position from 0 to 3, clockwise from the upper left |
 | `shaderWater` | client | false | With Complementary-based shader packs, use the shader's static water material for board water |
 | `textureEdge` | client | 8 | Texels per 16-pixel block edge: 4, 8 or 16. Lower saves texture space |
 | `lod.distance2` | client | 10 | Distance in blocks at which the coarsest level is used. The middle level starts at half that distance |
@@ -74,10 +79,16 @@ The server pushes chunk data to observers. The client builds the coarsest level 
 
 Per-frame vertex uploads for all boards are capped, so refining a large board is spread over several frames.
 
+### Checking memory use and response times
+
+Run `/mf3d_export` and open `current.memory` in the exported JSON. It reports allocated GPU geometry and texture bytes, CPU mesh payloads and an estimate for snapshots based on bitset capacity, serialized sections and entity NBT. Both displayed and pending views may hold resources. The counts exclude driver overhead, object headers and worker scratch space.
+
+In `current.boardLod`, `lastPanMs` and `lastRemovalMs` measure the time from client detection to the first board swap, excluding the earlier network delay. `lastPanChunksMs` and `lastPanMeshesMs` measure time from the same pan detection until all chunks arrive and all coarse meshes are ready, respectively. A value of -1 means there is no measurement yet.
+
+`current.pointer` retains the last window position and zoom, with counts for eligible frames, blits, end-of-frame captures and 3D redraws. `reusedFrames` counts stationary views that reused the previous 3D inset. `lastOpticalQuads` counts extra quads submitted for the last inset, zero for screen magnification or reuse. `lastWindow.span` is the equivalent screen crop width. The 3D path renders at the full inset size. You can open chat to export after using the pointer.
+
 ## Known issues
 
-- While panning with Ctrl+Arrow keys, the whole board disappears briefly before the shifted view is ready.
-- The pointer magnify window does not show up under some shader setups.
 - Some launchers do not show this mod's icon in their mod list.
 - Water and leaves inside a board are static and do not sway with shaders.
 
@@ -96,4 +107,4 @@ Per-frame vertex uploads for all boards are capped, so refining a large board is
 
 This project is licensed under the [MIT License](LICENSE).
 
-MapFrame3D is an unofficial Minecraft mod, not affiliated with Mojang Studios or Microsoft.
+PinPan (formerly MapFrame3D) is an unofficial Minecraft mod, not affiliated with Mojang Studios or Microsoft.

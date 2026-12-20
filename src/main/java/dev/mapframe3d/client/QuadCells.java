@@ -24,6 +24,7 @@ final class QuadCells implements VertexConsumer {
     static int y(long cell) { return (int) (cell >>> 24) & 65535; }
 
     VertexConsumer owner(long cell) { owner = cell; return this; }
+    long payloadBytes() { return 8L * cells.elements().length; }
     long[] owners() { return cells.toLongArray(); }
 
     @Override public VertexConsumer addVertex(float x, float y, float z) {

@@ -93,6 +93,13 @@ final class TileVolume {
         return cells.toLongArray();
     }
 
+    long payloadBytes() {
+        long bytes = 0;
+        for (var walls : reduced.values()) bytes += walls.size() / 8L;
+        for (var cells : candidates.values()) bytes += cells.elements().length * 8L;
+        return bytes;
+    }
+
     void forgetCandidates() { candidates.clear(); }
 
     BlockState state(int i, int j, int k) {

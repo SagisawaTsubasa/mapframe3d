@@ -10,6 +10,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BoardLodTest {
+    @Test void successiveRemovalsStayCoarseOnlyUntilTheReplacementIsOnScreen() {
+        var lod = new BoardLod();
+        assertEquals(0,lod.update(1,10,0));
+        lod.removed();
+        assertEquals(2,lod.update(1,10,1));
+        assertEquals(0,lod.target());
+        lod.removed();
+        assertEquals(2,lod.update(7,10,2));
+        assertTrue(lod.shrinking());
+        lod.published();
+        assertFalse(lod.shrinking());
+        assertEquals(1,lod.update(7,10,3));
+    }
+
     @Test void staggeredFirstImagesShareCoarseStageButMissingChunksCannotHoldOtherBoards() {
         var board = new BoardLod();
         var other = new BoardLod();

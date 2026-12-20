@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'dev.mapframe3d'
-version = '0.3.2.8'
+version = '0.3.2.12'
 // Advance this marker to the release that first requires new snapshots.
 // Compatible releases keep the marker and can read one another's files.
 def snapshotEpoch = '0.3.2.7'
@@ -118,6 +118,9 @@ tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 check.dependsOn smokeClasses
 test {
     useJUnitPlatform()
+    dependsOn jar
+    systemProperty 'mapframe3d.archive', jar.archiveFile.get().asFile.absolutePath
+    systemProperty 'mapframe3d.version', project.version.toString()
     systemProperty 'java.io.tmpdir', temporaryDir.absolutePath
     outputs.upToDateWhen { false }
     testLogging { showStandardStreams = true; events 'passed', 'skipped', 'failed' }

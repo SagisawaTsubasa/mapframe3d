@@ -84,6 +84,27 @@ final class QuadOrder {
         }, executor);
     }
 
+    void measure(MemoryUsage usage) {
+        usage.centers(centroids);
+        usage.ints(bases);
+        usage.ints(starts);
+        usage.ints(sortedGroups);
+        // sort() initializes the reusable arrays on a worker. Observe them only
+        // after the first permutation has crossed the completion boundary.
+        if (firstOrder != null) {
+            if (firstOrder.state() != java.util.concurrent.Future.State.SUCCESS) return;
+            var result = firstOrder.resultNow();
+            usage.ints(result.order);
+            usage.bytes(result.bytes);
+        }
+        if (sorter != null) {
+            usage.ints(sorter.keys);
+            usage.ints(sorter.order);
+            usage.ints(sorter.temp);
+            usage.ints(sorter.counts);
+        }
+    }
+
     void cancel() {
         if (firstOrder != null) firstOrder.cancel(false);
     }

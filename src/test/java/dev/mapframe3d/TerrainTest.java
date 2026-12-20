@@ -9,6 +9,48 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainTest {
+    @Test void panPipelinesReadsOverThePreviousTicksCompletions() {
+        var work = new TerrainPush.Work<Integer>();
+        for (int i = 0; i < 256; i++) work.queue.add(i);
+        var finished = new LinkedHashSet<Integer>();
+        for (int tick = 0; tick <= 16; tick++) {
+            var ready = work.pending.stream().limit(16).toList();
+            int start = work.motionStarts();
+            for (int n = 0; n < start; n++) work.pending.add(work.queue.removeFirst());
+            assertTrue(work.pending.size() <= 32);
+            if (tick > 0) assertEquals(16, ready.size());
+            for (var key : ready) assertTrue(finished.add(key));
+            work.pending.removeAll(ready);
+        }
+        assertEquals(256, finished.size());
+        assertTrue(work.queue.isEmpty());
+        assertTrue(work.pending.isEmpty());
+    }
+
+    @Test void panPromotesOnlyNewWorkAndReversalDropsObsoleteReads() {
+        var normal = new TerrainPush.Work<Integer>();
+        var motion = new TerrainPush.Work<Integer>();
+        for (int i = 0; i < 5; i++) normal.schedule(i, motion, false);
+        normal.pending.add(normal.queue.removeFirst());
+        normal.schedule(0, motion, true);
+        normal.schedule(1, motion, true);
+        motion.pending.add(motion.queue.removeFirst());
+        normal.schedule(1, motion, false);
+        normal.schedule(3, motion, true);
+        normal.schedule(5, motion, true);
+        normal.schedule(5, motion, false);
+        assertEquals(List.of(2,4), List.copyOf(normal.queue));
+        assertEquals(Set.of(0), normal.pending);
+        assertEquals(Set.of(1), motion.pending);
+        assertEquals(List.of(3,5), List.copyOf(motion.queue));
+        var live = Set.of(0,2,4,5);
+        normal.retain(live);
+        motion.retain(live);
+        assertTrue(motion.pending.isEmpty());
+        assertEquals(Set.of(5), motion.queue);
+        assertEquals(List.of(2,4), List.copyOf(normal.queue));
+    }
+
     @Test void detachedLootContainerCannotDiscardTerrainOrOtherClientUpdates() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {

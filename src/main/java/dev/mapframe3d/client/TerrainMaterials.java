@@ -16,6 +16,10 @@ final class TerrainMaterials implements AutoCloseable {
     private final int[] previous = new int[2];
     private final int[] units = new int[2];
 
+    long bytes() {
+        return (neutral[0] == 0 ? 0L : 4L) + (neutral[1] == 0 ? 0L : 4L);
+    }
+
     static boolean safeSampler(int unit, int limit, int other) {
         return unit > 2 && unit < limit && unit != other;
     }

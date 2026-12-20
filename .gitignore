@@ -6,3 +6,10 @@
 /.idea/
 *.iml
 /debugPicture/
+
+# AOCI 代码认知索引（本机工具资产，用户拍板不进 git；换机器需重建）
+/aoci.txt
+/aoci.meta.txt
+/aoci.code.txt
+/AGENTS.md
+/.aoci/

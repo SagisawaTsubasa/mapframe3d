@@ -19,7 +19,18 @@ public record Pan(BlockPos pos, Arrow arrow) implements CustomPacketPayload {
 
     @Override public Type<Pan> type() { return TYPE; }
 
+    public record Center(BlockPos pos) implements CustomPacketPayload {
+        private static final Type<Center> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(MapFrame3D.ID, "center"));
+        static final StreamCodec<FriendlyByteBuf, Center> CODEC = StreamCodec.of(
+            (buf, value) -> buf.writeBlockPos(value.pos), buf -> new Center(buf.readBlockPos()));
+        @Override public Type<Center> type() { return TYPE; }
+    }
+
     static void register(RegisterPayloadHandlersEvent event) {
+        event.registrar("3").playToServer(Center.TYPE, Center.CODEC, (payload, ctx) -> {
+            if (ctx.player() instanceof ServerPlayer player)
+                move(player, payload.pos(), true, Boards::center);
+        });
         event.registrar("3").playToServer(TYPE, CODEC, (payload, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) payload.apply(player);
         });
@@ -41,6 +52,14 @@ public record Pan(BlockPos pos, Arrow arrow) implements CustomPacketPayload {
     }
 
     void apply(ServerPlayer player) {
+        move(player, pos, false, (data, board, allowed) -> data.pan(board, sourceShift(player.getDirection()), allowed));
+    }
+
+    private interface Move {
+        boolean apply(Boards data, Boards.Board board, java.util.function.Predicate<Area> allowed);
+    }
+
+    private static void move(ServerPlayer player, BlockPos pos, boolean localOnly, Move move) {
         var level = player.serverLevel();
         if (player.isSpectator() || !player.mayBuild() || !player.canInteractWithBlock(pos, 0.5)
             || !level.hasChunkAt(pos) || !(level.getBlockEntity(pos) instanceof TileEntity)) return;
@@ -49,7 +68,8 @@ public record Pan(BlockPos pos, Arrow arrow) implements CustomPacketPayload {
         if (board == null || level.getGameTime() < board.nextPan) return;
         for (var member : board.tiles.keySet()) if (!level.mayInteract(player, member)) return;
         var source = level.getServer().getLevel(board.tiles.get(pos).key());
-        if (source == null || !data.pan(board, sourceShift(player.getDirection()), area -> {
+        if (source == null || localOnly && level != source) return;
+        if (!move.apply(data, board, area -> {
             int endX = area.minX() + area.width() - 1, endZ = area.minZ() + area.width() - 1;
             var border = source.getWorldBorder();
             return border.isWithinBounds(new BlockPos(area.minX(),0,area.minZ()))

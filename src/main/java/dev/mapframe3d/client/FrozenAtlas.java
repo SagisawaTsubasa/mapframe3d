@@ -26,6 +26,9 @@ final class FrozenAtlas implements AutoCloseable {
     record Sheet(int width, int height, int[] pixels, int edge, boolean compact) {
         Sheet(int width, int height, int[] pixels, int edge) { this(width,height,pixels,edge,false); }
 
+        int mip() { return Integer.numberOfTrailingZeros(edge | width | height); }
+        long bytes() { return MemoryUsage.pageBytes(width, height, mip()); }
+
         int sample(float u, float v) {
             return pixels[Math.clamp((int)(v * height), 0, height - 1) * width
                 + Math.clamp((int)(u * width), 0, width - 1)];
@@ -80,7 +83,7 @@ final class FrozenAtlas implements AutoCloseable {
         int alignment = glGetInteger(GL_UNPACK_ALIGNMENT);
         var data = budget.staging(bytes).asIntBuffer();
         try {
-            int mip = Integer.numberOfTrailingZeros(sheet.edge() | sheet.width() | sheet.height());
+            int mip = sheet.mip();
             if (row == 0) TextureUtil.prepareImage(id, mip, sheet.width(), sheet.height());
             else RenderSystem.bindTexture(id);
             if (row == 0) RenderSystem.texParameter(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);

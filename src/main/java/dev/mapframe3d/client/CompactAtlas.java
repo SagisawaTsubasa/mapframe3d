@@ -108,6 +108,13 @@ final class CompactAtlas {
     }
 
     record Packing(List<BoardGeometry.Layer> compact, FrozenAtlas.Sheet sheet, Map<Integer,String> live) {
+        // packLayers has already remapped every supported layer in place.
+        // The unmerged faces need only the small sprite sheet, including when
+        // a custom model forces a different layer onto the live atlas.
+        SurfaceBake.Batch unmerged(List<BoardGeometry.Layer> original) {
+            return new SurfaceBake.Batch(original,sheet,0,0,false,live);
+        }
+
         SurfaceBake.Batch assemble(List<BoardGeometry.Layer> original, SurfaceStore surfaces,
                                    int solid, int cutout, int width, SurfaceBake.Layout layout) {
             // The bake appends opaque strips to the cutout buffer. Those two
@@ -121,7 +128,7 @@ final class CompactAtlas {
                 for (var other : original) if (live.containsKey(other.index())) layers.add(other);
                 return new SurfaceBake.Batch(layers,shared.page(),shared.saved(),shared.strips(),shared.disk(),live);
             }
-            return new SurfaceBake.Batch(original,sheet,0,0,false,live);
+            return unmerged(original);
         }
     }
 

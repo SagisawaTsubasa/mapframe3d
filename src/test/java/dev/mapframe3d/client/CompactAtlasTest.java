@@ -96,6 +96,24 @@ class CompactAtlasTest {
         assertArrayEquals(original,batch.layers().getLast().bytes());
     }
 
+    @Test void interactivePreviewUsesOnlyTheSpriteSheetAndKeepsAllLayers() {
+        var sprite = new CompactAtlas.Sprite(0,0,16,16,(x,y) -> -1);
+        var atlas = new CompactAtlas(WIDTH,HEIGHT,4,Runnable::run,List.of(sprite));
+        var solid = new BoardGeometry.Layer(0,52,quad(0,0).bytes(),null,new int[1]);
+        var custom = new BoardGeometry.Layer(2,52,quad(3,0).bytes(),null,null);
+        var original = custom.bytes().clone();
+        var layers = List.of(solid,custom);
+        var packing = atlas.packLayers(layers,LAYOUT,null);
+        var batch = packing.unmerged(layers);
+        assertSame(packing.sheet(),batch.page());
+        assertEquals(4,batch.page().width());
+        assertEquals(layers,batch.layers());
+        assertEquals(0,batch.saved());
+        assertEquals(1f,ByteBuffer.wrap(solid.bytes()).order(ByteOrder.nativeOrder()).getFloat(52+16));
+        assertEquals("uv at quad 0",batch.live().get(2));
+        assertArrayEquals(original,custom.bytes());
+    }
+
     @Test void unreadableAndOversizedSpritesFallBackIndependentlyBeforeUvMutation() {
         var s = new CompactAtlas.Sprite(0,0,16,16,(x,y) -> -1);
         var bad = new CompactAtlas.Sprite(16,0,16,16,(x,y) -> { throw new IllegalStateException(); });

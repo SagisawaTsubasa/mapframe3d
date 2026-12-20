@@ -8,6 +8,75 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ExportDataTest {
+    @Test void pointerAndPublicationHistorySurviveOpeningChatForExport() {
+        var scene = new ExportData.Scene();
+        scene.pointer = new PointerWindow.Report(true,2,12,10,4,2.5,PointerWindow.layout(855,481,2.5,2),7,325,2,false);
+        scene.boardLod.add(new ExportData.Scene.Lod("board",1.2,0,0,0,java.util.Map.of(0,8),321,123,84,210));
+        var current = JsonParser.parseString(ExportData.json("source",false,new RenderMetrics.Frame[0],scene))
+            .getAsJsonObject().getAsJsonObject("current");
+        var pointer = current.getAsJsonObject("pointer");
+        assertEquals(12,pointer.get("eligibleFrames").getAsLong());
+        assertEquals(10,pointer.get("blittedFrames").getAsLong());
+        assertEquals(4,pointer.get("fallbackFrames").getAsLong());
+        assertEquals(7,pointer.get("opticalFrames").getAsLong());
+        assertEquals(325,pointer.get("lastOpticalQuads").getAsInt());
+        assertEquals(2,pointer.get("reusedFrames").getAsLong());
+        assertFalse(pointer.get("lastReused").getAsBoolean());
+        assertEquals(644,pointer.getAsJsonObject("lastWindow").get("left").getAsInt());
+        var board = current.getAsJsonArray("boardLod").get(0).getAsJsonObject();
+        assertEquals(321,board.get("lastPanMs").getAsLong());
+        assertEquals(84,board.get("lastPanChunksMs").getAsLong());
+        assertEquals(210,board.get("lastPanMeshesMs").getAsLong());
+        assertEquals(123,board.get("lastRemovalMs").getAsLong());
+    }
+
+    @Test void memoryIsAByteSnapshotSeparateFromFrameTransfers() {
+        var gpu = new MemoryUsage.Geometry(4,52);
+        gpu.allocateIndex(12,false);
+        gpu.allocateIndex(12,true);
+        assertEquals(232L,gpu.bytes());
+        gpu.allocateIndex(24,true);
+        assertEquals(244L,gpu.bytes());
+        assertEquals(84L,MemoryUsage.pageBytes(4,4,2));
+        assertEquals(4294967296L,MemoryUsage.pageBytes(32768,32768,0));
+        assertEquals(5200000000L,new MemoryUsage.Geometry(100000000,52).bytes());
+        var usage = new MemoryUsage();
+        usage.gpuGeometry += gpu.bytes();
+        usage.gpuTexture += MemoryUsage.pageBytes(4,4,2);
+        var scene = new ExportData.Scene();
+        scene.memory = usage.report();
+        var current = JsonParser.parseString(ExportData.json("source",false,new RenderMetrics.Frame[0],scene))
+            .getAsJsonObject().getAsJsonObject("current");
+        var memory = current.getAsJsonObject("memory");
+        assertEquals(244L,memory.get("gpuGeometryBytes").getAsLong());
+        assertEquals(84L,memory.get("gpuTextureBytes").getAsLong());
+        assertEquals(0L,memory.get("cpuMeshBytes").getAsLong());
+        assertEquals(0L,memory.get("cpuSnapshotBytes").getAsLong());
+        assertTrue(memory.get("snapshotEstimated").getAsBoolean());
+        gpu.clear();
+        gpu.clear();
+        assertEquals(0,gpu.bytes());
+    }
+
+    @Test void memoryFollowsUniqueStorageAcrossPublishedAndPendingReferences() {
+        var usage = new MemoryUsage();
+        var snapshot = new Snapshot(1,0,new net.minecraft.world.level.chunk.LevelChunkSection[0],
+            new java.util.BitSet(128),java.util.Map.of(),new java.util.BitSet(256));
+        usage.snapshot(snapshot);
+        assertEquals(48,usage.report().cpuSnapshotBytes());
+        usage.snapshot(snapshot);
+        assertEquals(48,usage.report().cpuSnapshotBytes());
+        var layer = new BoardGeometry.Layer(1,52,new byte[208],new org.joml.Vector3f[1],null,
+            null,new int[]{0,1},new byte[1]);
+        usage.layer(layer);
+        usage.layer(layer);
+        assertEquals(229,usage.report().cpuMeshBytes());
+        var second = new MemoryUsage();
+        second.snapshot(snapshot);
+        assertEquals(48,second.report().cpuSnapshotBytes());
+        assertEquals(0,new MemoryUsage().report().cpuSnapshotBytes());
+    }
+
     @Test void missingPacketIsDistinctFromFogAndWaterReportsPublishedFaces() {
         var scene = new ExportData.Scene();
         var chunks = new Long2ObjectOpenHashMap<Snapshot>();

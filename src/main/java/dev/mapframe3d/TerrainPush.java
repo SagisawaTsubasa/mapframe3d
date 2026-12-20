@@ -18,6 +18,7 @@ final class TerrainPush {
     private static final Logger LOG = LogUtils.getLogger();
     private static final int BUDGET = 4;
     private static final int MAX_PENDING = 12;
+    private static final int MOTION_BUDGET = 16;
 
     private record Recipient(ServerPlayer player, String dimension) {}
     private record Watch(Boards.Board board, Area area, List<ServerPlayer> viewers) {}
@@ -65,8 +66,9 @@ final class TerrainPush {
     }
 
     private final Map<Terrain.Key, Slot> slots = new LinkedHashMap<>();
-    private final ArrayDeque<Terrain.Key> queue = new ArrayDeque<>();
-    private final Set<Terrain.Key> pending = new LinkedHashSet<>();
+    private final Work<Terrain.Key> normal = new Work<>();
+    private final Work<Terrain.Key> motion = new Work<>();
+    private final Set<Boards.Board> moved = new HashSet<>();
     private final PreviewQueue<ServerPlayer> previews = new PreviewQueue<>();
 
     void cached(ServerPlayer player, TerrainPreview.Cached ack) {
@@ -79,6 +81,37 @@ final class TerrainPush {
     private final Map<UUID, Set<ServerPlayer>> boardViewers = new LinkedHashMap<>();
 
     void topologyChanged() { topologyChanged = true; }
+
+    void moved(Boards.Board board) {
+        topologyChanged();
+        moved.add(board);
+    }
+
+    // A key has a single owner, including while the disk read is outstanding.
+    // Reversals can discard requests, but must never enqueue a second read.
+    static final class Work<T> {
+        final LinkedHashSet<T> queue = new LinkedHashSet<>();
+        final Set<T> pending = new LinkedHashSet<>();
+
+        // Start the next group of disk reads before draining ready results.
+        // With one tick of disk latency a full group can finish every tick.
+        int motionStarts() {
+            return Math.min(queue.size(), 2 * MOTION_BUDGET - pending.size());
+        }
+
+        void retain(Set<T> keys) {
+            pending.retainAll(keys);
+            queue.retainAll(keys);
+        }
+
+        void schedule(T key, Work<T> priority, boolean urgent) {
+            if (pending.contains(key) || priority.pending.contains(key) || priority.queue.contains(key)) return;
+            if (urgent) {
+                queue.remove(key);
+                priority.queue.add(key);
+            } else queue.add(key);
+        }
+    }
 
     static void coverage(UUID world, Area area, Consumer<Terrain.Key> accept) {
         int lastX = (area.minX() + area.width() - 1) >> 4;
@@ -127,11 +160,12 @@ final class TerrainPush {
             }
         });
         slots.values().removeIf(s -> s.viewers.isEmpty());
-        pending.retainAll(slots.keySet());
-        // Preserve the cursor when someone arrives mid-stream.
-        queue.retainAll(slots.keySet());
-        Set<Terrain.Key> scheduled = new HashSet<>(queue);
-        for (var key : slots.keySet()) if (!scheduled.contains(key) && !pending.contains(key)) queue.add(key);
+        normal.retain(slots.keySet());
+        motion.retain(slots.keySet());
+        // Only newly needed data gets the burst. Keep the refresh cursor for
+        // the overlapping strip and all other boards.
+        slots.forEach((key, slot) -> normal.schedule(key, motion,
+            !Collections.disjoint(moved, slot.boards) && slot.delivery.missing(slot.viewers)));
     }
 
     private void heights(ServerLevel level, Boards data) {
@@ -158,6 +192,7 @@ final class TerrainPush {
             if (topologyChanged) progressChanged.addAll(data.byPos.values());
             topologyChanged = false;
             subscribe(level, data);
+            moved.clear();
             heights(level, data);
             publishBoards(data);
         }
@@ -165,25 +200,11 @@ final class TerrainPush {
             if (player.serverLevel() == level && !player.hasDisconnected())
                 PacketDistributor.sendToPlayer(player, frame);
         });
-        int budget = BUDGET;
-        for (Iterator<Terrain.Key> it = pending.iterator(); it.hasNext() && budget > 0 && previews.hasRoom();) {
-            Terrain.Key key = it.next();
-            if (!slots.get(key).read.isDone()) continue;
-            it.remove();
-            visit(level, key, now);
-            queue.add(key);
-            budget--;
-        }
-        int scans = Math.min(queue.size(), 64);
-        while (scans-- > 0 && budget > 0 && previews.hasRoom()) {
-            Terrain.Key key = queue.remove();
-            Slot slot = slots.get(key);
-            if (slot.nextRead <= now && pending.size() < MAX_PENDING && !previews.contains(key)) {
-                if (visit(level, key, now)) budget--;
-            }
-            if (slot.read == null) queue.add(key);
-            else pending.add(key);
-        }
+        // Keep normal work independent of continuous scrolling. A move gets
+        // one bounded burst per tick across all boards in this dimension.
+        pump(level, now, normal, BUDGET, 0);
+        if (!motion.queue.isEmpty() || !motion.pending.isEmpty())
+            pump(level, now, motion, MOTION_BUDGET, System.nanoTime() + 4_000_000L);
         for (var board : progressChanged) {
             if (!board.progress.update(board.tiles.values())) continue;
             for (var pos : board.tiles.keySet()) {
@@ -191,6 +212,42 @@ final class TerrainPush {
             }
         }
         progressChanged.clear();
+    }
+
+    private void pump(ServerLevel level, long now, Work<Terrain.Key> work, int budget, long deadline) {
+        boolean burst = work == motion;
+        if (burst) {
+            // Live chunks can consume the same budget as completed reads.
+            // Reserve a share for pending work even during continuous input.
+            int reserved = Math.min(work.pending.size(), budget / 2);
+            budget = reserved + startReads(level, now, work, budget - reserved, deadline);
+        }
+        for (var it = work.pending.iterator(); it.hasNext() && budget > 0 && previews.hasRoom();) {
+            if (burst && System.nanoTime() >= deadline) return;
+            Terrain.Key key = it.next();
+            if (!slots.get(key).read.isDone()) continue;
+            it.remove();
+            visit(level, key, now, burst);
+            normal.queue.add(key);
+            budget--;
+        }
+        if (!burst) startReads(level, now, work, budget, deadline);
+    }
+
+    private int startReads(ServerLevel level, long now, Work<Terrain.Key> work, int budget, long deadline) {
+        boolean burst = work == motion;
+        int scans = burst ? work.motionStarts() : Math.min(work.queue.size(), 64);
+        while (scans-- > 0 && budget > 0 && previews.hasRoom() && (burst || work.pending.size() < MAX_PENDING)) {
+            if (burst && System.nanoTime() >= deadline) break;
+            Terrain.Key key = work.queue.removeFirst();
+            Slot slot = slots.get(key);
+            if (slot.nextRead <= now && !previews.contains(key)) {
+                if (visit(level, key, now, burst) && (!burst || slot.read == null)) budget--;
+            }
+            if (slot.read == null) normal.queue.add(key);
+            else work.pending.add(key);
+        }
+        return budget;
     }
 
     private void markCaptured(Watch watch, Terrain.Key key) {
@@ -253,7 +310,7 @@ final class TerrainPush {
         return v;
     }
 
-    private boolean visit(ServerLevel level, Terrain.Key key, long now) {
+    private boolean visit(ServerLevel level, Terrain.Key key, long now, boolean motion) {
         Slot slot = slots.get(key);
         var future = slot.read;
         slot.read = null;
@@ -282,7 +339,7 @@ final class TerrainPush {
                 player -> {
                     if (capture.samples() != null && player.connection.hasChannel(TerrainPreview.TYPE)
                             && player.connection.hasChannel(TerrainPreview.Cached.TYPE)) {
-                        long ticket = previews.defer(frame, now, player);
+                        long ticket = previews.defer(frame, now, player, motion);
                         PacketDistributor.sendToPlayer(player,
                             new TerrainPreview(key, version, ticket, preview, capture.samples()));
                     } else PacketDistributor.sendToPlayer(player, frame);

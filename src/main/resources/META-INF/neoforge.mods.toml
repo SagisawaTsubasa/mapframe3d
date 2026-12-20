@@ -5,9 +5,9 @@ license="MIT"
 [[mods]]
 modId="mapframe3d"
 version="${modVersion}"
-displayName="MapFrame3D"
+displayName="PinPan"
 logoFile="mapframe3d.png"
-description="Miniature terrain on floor maps."
+description="Miniature navigation sand tables built from floor maps."
 
 [[dependencies.mapframe3d]]
 modId="neoforge"

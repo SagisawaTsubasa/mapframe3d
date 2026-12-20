@@ -8,10 +8,15 @@ import net.minecraft.world.phys.Vec3;
 /** Walk source voxels under the displayed cut, including negative dimensions.
  * Only queries the local snapshots backing the published picture. */
 final class MapPointer {
-    record Hit(String dimension, int x, int y, int z, double distance, AABB bounds) {}
+    record Hit(String dimension, int x, int y, int z, double distance, AABB bounds, BlockPos tile) {}
+
+    static double windowZoom(boolean enabled, boolean holding, Hit hit, double multiplier) {
+        if (!enabled || !holding) return 0;
+        return magnification(hit == null ? 1 : hit.distance(), multiplier);
+    }
 
     static double magnification(double distance, double playerMultiplier) {
-        return Math.clamp(2 * distance, 2, 10) * playerMultiplier;
+        return Math.clamp(4 * distance, 4, 10) * playerMultiplier;
     }
     interface Occupied { boolean at(int x, int y, int z); }
     interface Owner { boolean present(int column, int row); }
@@ -70,7 +75,7 @@ final class MapPointer {
                         var box = new AABB(x0 * scale, (Math.max(cut,y0)-cut) * scale, z0 * scale,
                             Math.min(x0+size,width) * scale, (Math.min(y0+size,hi[1])-cut) * scale,
                             Math.min(z0+size,width) * scale).move(tile.getX(), tile.getY()+base, tile.getZ());
-                        return new Hit(area.dimension(),area.minX()+bestX,area.bottom()+y,area.minZ()+bestZ,enter/width,box);
+                        return new Hit(area.dimension(),area.minX()+bestX,area.bottom()+y,area.minZ()+bestZ,enter/width,box,tile);
                     }
                 }
             }

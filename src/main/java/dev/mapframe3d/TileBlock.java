@@ -2,6 +2,7 @@ package dev.mapframe3d;
 
 import com.mojang.serialization.MapCodec;
 import net.minecraft.core.*;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionResult;
@@ -98,11 +99,28 @@ public final class TileBlock extends BaseEntityBlock {
     @Override protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState next, boolean moving) {
         if (!state.is(next.getBlock()) && level instanceof ServerLevel server) {
             Boards data = Boards.get(server);
+            var owner = data.byPos.get(pos);
+            var area = owner == null ? null : owner.tiles.get(pos);
             Boards.Board board = data.remove(pos);
             if (level.getBlockEntity(pos) instanceof TileEntity tile && !tile.map.isEmpty())
-                popResource(level, pos, tile.map);
+                popResource(level, pos, droppedMap(server, tile.map, area));
             data.sync(server, board);
         }
         super.onRemove(state, level, pos, next, moving);
+    }
+
+    // Copies of a filled map share their saved data. Allocate only on removal,
+    // never rewrite the player's other copies or allocate an ID per pan.
+    static ItemStack droppedMap(ServerLevel level, ItemStack original, Area area) {
+        if (area == null || !original.is(Items.FILLED_MAP)) return original;
+        var saved = MapItem.getSavedData(original, level);
+        if (saved != null && saved.centerX == area.x() && saved.centerZ == area.z()
+                && saved.dimension.equals(area.key()) && saved.scale == area.scale()) return original;
+        var source = level.getServer().getLevel(area.key());
+        if (source == null) return original;
+        var fresh = MapItem.create(source, area.x(), area.z(), (byte)area.scale(), true, false);
+        var drop = original.copy();
+        drop.set(DataComponents.MAP_ID, fresh.get(DataComponents.MAP_ID));
+        return drop;
     }
 }

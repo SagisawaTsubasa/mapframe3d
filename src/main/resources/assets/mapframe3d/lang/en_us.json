@@ -1,7 +1,12 @@
 {
+  "mapframe3d.controls.height": "Height",
+  "mapframe3d.controls.horizontal": "Horizontal",
+  "mapframe3d.controls.center": "Center",
+  "mapframe3d.controls.hint": "Alt+Wheel to select  ·  Ctrl+Wheel to adjust",
+  "mapframe3d.controls.confirm": "Alt+Wheel to select  ·  Right-click to center",
   "block.mapframe3d.tile": "Terrain map",
   "item.mapframe3d.pointer": "Terrain Pointer",
-  "key.mapframe3d.assist": "Toggle terrain pointer zoom and outline",
+  "key.mapframe3d.assist": "Toggle pointer zoom and outline (hold Shift to move window)",
   "mapframe3d.assist.on": "Pointer zoom and outline enabled",
   "mapframe3d.assist.off": "Pointer zoom and outline disabled",
   "mapframe3d.pointer.hit": "Source block  %s  X %s  Y %s  Z %s",

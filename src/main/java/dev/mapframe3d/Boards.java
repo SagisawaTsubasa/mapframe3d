@@ -75,16 +75,37 @@ public final class Boards extends SavedData {
     }
 
     boolean pan(Board board, net.minecraft.core.Direction direction, java.util.function.Predicate<Area> allowed) {
+        return relocate(board, board.core(), board.at(board.core()).offset(direction.getStepX(), direction.getStepZ()), allowed);
+    }
+
+    boolean center(Board board, java.util.function.Predicate<Area> allowed) {
+        var xs = board.tiles.keySet().stream().mapToInt(BlockPos::getX).summaryStatistics();
+        var zs = board.tiles.keySet().stream().mapToInt(BlockPos::getZ).summaryStatistics();
+        // Even spans choose the north/west of the two middle cells. A hole is
+        // still a valid reference point for the board's affine map grid.
+        int x = Math.floorDiv(xs.getMin() + xs.getMax(), 2);
+        int z = Math.floorDiv(zs.getMin() + zs.getMax(), 2);
+        var middle = new BlockPos(x, board.core().getY(), z);
+        var old = board.at(middle);
+        int w = old.width();
+        int cx = Math.floorDiv(x + 64, w) * w + w/2 - 64;
+        int cz = Math.floorDiv(z + 64, w) * w + w/2 - 64;
+        if (cx == old.x() && cz == old.z()) return false;
+        return relocate(board, middle, new Area(old.dimension(), cx, cz, old.scale(), old.bottom(), old.height()), allowed);
+    }
+
+    private boolean relocate(Board board, BlockPos reference, Area target, java.util.function.Predicate<Area> allowed) {
         var moved = new LinkedHashMap<BlockPos,Area>();
         for (var member : board.tiles.entrySet()) {
-            Area area = member.getValue().offset(direction.getStepX(), direction.getStepZ());
+            var pos = member.getKey();
+            Area area = target.offset(pos.getX() - reference.getX(), pos.getZ() - reference.getZ());
             if (!allowed.test(area)) return false;
             moved.put(member.getKey(), area);
         }
         var retained = new HashSet<>(moved.values());
         for (var old : board.tiles.values()) if (!retained.contains(old)) board.progress.remove(old);
         board.tiles.putAll(moved);
-        push.topologyChanged();
+        push.moved(board);
         setDirty();
         return true;
     }

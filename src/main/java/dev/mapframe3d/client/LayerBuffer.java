@@ -15,10 +15,15 @@ final class LayerBuffer implements AutoCloseable {
     private final int vertices = GlStateManager._glGenBuffers();
     private final int indices;
     private int waterIndices;
+    private boolean closed;
     private final int count;
+    private final MemoryUsage.Geometry allocation;
+
+    long bytes() { return allocation.bytes(); }
     private final VertexFormat.IndexType indexType;
 
     LayerBuffer(VertexFormat format, int vertexCount, boolean sorted) {
+        allocation = new MemoryUsage.Geometry(vertexCount,format.getVertexSize());
         count = VertexFormat.Mode.QUADS.indexCount(vertexCount);
         indexType = VertexFormat.IndexType.least(vertexCount);
         indices = sorted ? GlStateManager._glGenBuffers() : 0;
@@ -58,7 +63,10 @@ final class LayerBuffer implements AutoCloseable {
     void uploadIndexBuffer(ByteBufferBuilder.Result data) {
         try (data) {
             bind();
-            RenderSystem.glBufferData(GL_ELEMENT_ARRAY_BUFFER, data.byteBuffer(), GL_DYNAMIC_DRAW);
+            var bytes = data.byteBuffer();
+            int capacity = bytes.remaining();
+            RenderSystem.glBufferData(GL_ELEMENT_ARRAY_BUFFER, bytes, GL_DYNAMIC_DRAW);
+            allocation.allocateIndex(capacity, false);
         }
     }
 
@@ -75,7 +83,10 @@ final class LayerBuffer implements AutoCloseable {
         bind();
         GlStateManager._glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, filtered ? waterIndices : indices);
         try {
-            if (offset == 0) GlStateManager._glBufferData(GL_ELEMENT_ARRAY_BUFFER, (long)length, GL_DYNAMIC_DRAW);
+            if (offset == 0) {
+                GlStateManager._glBufferData(GL_ELEMENT_ARRAY_BUFFER, (long)length, GL_DYNAMIC_DRAW);
+                allocation.allocateIndex(length, filtered);
+            }
             glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, offset, chunk);
         } finally {
             if (filtered) GlStateManager._glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
@@ -95,6 +106,9 @@ final class LayerBuffer implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (closed) return;
+        closed = true;
+        allocation.clear();
         RenderSystem.glDeleteVertexArrays(vao);
         RenderSystem.glDeleteBuffers(vertices);
         if (indices != 0) RenderSystem.glDeleteBuffers(indices);

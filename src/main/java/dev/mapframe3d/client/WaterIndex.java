@@ -59,6 +59,17 @@ final class WaterIndex {
         this.worker = worker;
     }
 
+    void measure(MemoryUsage usage) {
+        usage.bytes(directions);
+        var selected = ready;
+        if (pending != null && pending.state() == java.util.concurrent.Future.State.SUCCESS) {
+            var result = pending.resultNow();
+            usage.bytes(result.bytes);
+            selected = result.selection;
+        }
+        if (selected != null) usage.mesh += 4L * (selected.min.length + selected.max.length);
+    }
+
     void invalidate() {
         if (pending != null) pending.cancel(false);
         pending = null;
